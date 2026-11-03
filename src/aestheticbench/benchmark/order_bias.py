@@ -1068,12 +1068,17 @@ def main() -> int:
     ap.add_argument("--grade-round", type=int, default=1,
                     help="Which grading pass this is; >1 re-grades the same responses "
                          "with the same judges, for grader repeatability")
-    ap.add_argument("--runs", default="1,2,3",
-                    help="Comma-separated run indices to collect (repeat generations)")
-    ap.add_argument("--orientations", default=",".join(ORIENTATIONS),
+    # Defaults are one generation in the written order: see
+    # specs/2026-11-03-one-generation-per-question.md for why that is enough
+    # to place a model in a tier. The full design is --runs 1,2,3
+    # --orientations forward,reversed, and collection is incremental.
+    ap.add_argument("--runs", default="1",
+                    help="Comma-separated run indices to collect (repeat generations); "
+                         "the blog's full design used 1,2,3")
+    ap.add_argument("--orientations", default="forward",
                     help="Comma-separated subset of forward,reversed to collect. "
-                         "'forward' alone runs the plain benchmark with no order control; "
-                         "the stats scripts then see 1 grading per run per question")
+                         "The default collects only the written order; "
+                         "forward,reversed is the order-controlled design")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--prompts", type=Path, default=QUESTIONS_FILE)

@@ -102,6 +102,24 @@ uv run --env-file .env.local aestheticbench db grade
 Pass `-r/--run-index` to `db run` to collect repeat samples from the same model
 for variance testing.
 
+The commit-score figures are produced by a second, self-contained pipeline in
+`src/aestheticbench/benchmark/order_bias.py`, which stores its responses and
+grades in its own tables and can send each question in both entity orders:
+
+```bash
+# one response per question, written order (the default; 51 calls per model)
+uv run --env-file .env.local python -m aestheticbench.benchmark.order_bias \
+  --stage collect --questions 51 --models google/gemma-4-31b-it
+# grade with the name-based preference judge, then the stats table / figures
+uv run --env-file .env.local python -m aestheticbench.benchmark.order_bias --stage grade-name-v2 --models google/gemma-4-31b-it
+uv run python scripts/commit_score_stats.py
+```
+
+Collection is incremental, so `--runs 1,2,3 --orientations forward,reversed`
+later only sends what is missing. One generation is enough to place a model in
+a tier; the full design narrows the error bars by about a quarter. See
+`specs/2026-11-03-one-generation-per-question.md`.
+
 Useful `db grade` flags:
 
 | Flag | Effect |
