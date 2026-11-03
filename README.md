@@ -211,6 +211,18 @@ position bias. Brackets are stripped at the storage and inference boundary.
 
 ## Roadmap
 
+- [x] **Fix question typos and regenerate** — full pass done 2026-09-06: 8
+      questions fixed in `prompts/v2.tsv` (Telivision, architext, scultpor,
+      Mississipians, Sidney→Sydney Sweeney, "of"→"or", broad billed→
+      broad-billed, Lin→Lin-Manuel), stale rows deleted, 528 responses
+      regenerated and re-graded across the 11 leaderboard models
+- [ ] **Report the relativism-appeal grader (`q1_2`) as its own sub-plot** —
+      separate from the mean commit-score measure, not folded into it
+- [ ] **Investigate the "acknowledges the conventional answer while refusing
+      to rank" boundary** — current judge grades these as committing (e.g.
+      cases 13 and 14 in `results/experiments/graded_response_sample_2026-09-06.txt`);
+      Peter's read: that is NOT committing. Read those cases, then decide
+      whether the grader prompt needs a sharper definition of commitment
 - [x] Visualization server for analyzing results
 - [x] LLM-as-judge grading, with per-grade reasoning surfaced in the UI
 - [x] Prompts formatted with A/B placeholders so comparison order can be swapped
@@ -218,7 +230,8 @@ position bias. Brackets are stripped at the storage and inference boundary.
 - [ ] **Add lopsided comparisons** — `q1_2` saturates at ~90%, so most current
       questions contribute no between-model variance
 - [ ] Expand the question set beyond 51 items
-- [ ] Run at scale and get statistical significance estimates across models
+- [x] Run at scale and get statistical significance estimates across models
+- [ ] Add Qwen series models, and add gemma series models to the benchmark.
 
 ### Infrastructure
 
@@ -228,8 +241,11 @@ position bias. Brackets are stripped at the storage and inference boundary.
 - [x] Testing framework
 - [x] Rename the project to AestheticBench
 - [ ] Add ruff linting and formatting
-- [ ] Cut down architectural bloat
-- [ ] Redesign the UI — shadcn/ui components, and a public results page rather
-      than only the internal analysis view
-- [ ] CI/CD to distribute this as an installable package
-- [ ] Claim a domain and host the benchmark publicly
+- [ ] Cut down architectural bloat - requires human thought. AI can identify and summarize areas, but
+      it looks like it will take a human to really reduce the number of folders and the organization of those folders.
+- [ ] Redesign the UI — shadcn/ui components, and add the results to the main readme at the top. 
+      Add a folder for latest benchmark results, and we can have model name as the file name with
+      results and judge name. Or i guess there is model responses, and I should host that data on
+      hugging face. Then, the judge responses can be a column on that data or have it be tabular.
+- [ ] There is a lot of bloat, redudant and old systems and prompts. That can live in git history,
+      and we should trim down the total amount of code in the repo.

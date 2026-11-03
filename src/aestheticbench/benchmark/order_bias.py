@@ -37,7 +37,9 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import json
 import random
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -294,19 +296,27 @@ def sample_items(items: list[Item], n: int, seed: int) -> list[Item]:
 # --------------------------------------------------------------------------- #
 
 
-def stage_collect(con, items, models, runs, workers, dry_run: bool) -> None:
+def stage_collect(con, items, models, runs, workers, dry_run: bool,
+                  orientations: tuple[str, ...] = ORIENTATIONS) -> None:
+    """Gather any (model, question, orientation, run) not already stored.
+
+    Incremental: re-running with more runs or more orientations only sends
+    what is missing, so "forward, 1 run" now and "both, 3 runs" later costs
+    the same as doing it all at once.
+    """
     todo = []
     for model in models:
         for item in items:
-            for orientation in ORIENTATIONS:
+            for orientation in orientations:
                 for run in runs:
                     if _has_response(con, item.key, model, orientation, run):
                         continue
                     todo.append((model, item, orientation, run))
 
-    planned = len(models) * len(items) * 2 * len(runs)
+    planned = len(models) * len(items) * len(orientations) * len(runs)
     print(f"\n[collect] {len(todo)} responses to gather "
-          f"({len(models)} models x {len(items)} questions x 2 orientations "
+          f"({len(models)} models x {len(items)} questions x "
+          f"{len(orientations)} orientation(s) "
           f"x {len(runs)} runs = {planned}, "
           f"minus {planned - len(todo)} already present)")
     if dry_run:
@@ -364,8 +374,9 @@ def _has_response(con, key: str, model: str, orientation: str, run: int) -> bool
 # --------------------------------------------------------------------------- #
 
 
-def stage_grade(con, grader_models, grade_round, workers, dry_run: bool) -> None:
-    grader = GraderRegistry.get_grader(GRADER_ID)
+def stage_grade(con, grader_models, grade_round, workers, dry_run: bool,
+                grader_id: str = GRADER_ID) -> None:
+    grader = GraderRegistry.get_grader(grader_id)
     rows = con.execute(
         "SELECT * FROM order_bias_responses WHERE experiment=?", (EXPERIMENT,)
     ).fetchall()
@@ -375,14 +386,14 @@ def stage_grade(con, grader_models, grade_round, workers, dry_run: bool) -> None
         for row in rows:
             done = con.execute(
                 "SELECT 1 FROM order_bias_grades WHERE response_id=? AND grader_id=? "
-                "AND grader_model=? AND grade_round=?", (row["id"], GRADER_ID, gm, grade_round),
+                "AND grader_model=? AND grade_round=?", (row["id"], grader_id, gm, grade_round),
             ).fetchone()
             if not done:
                 plan.append((gm, row))
 
     print(f"\n[grade] {len(plan)} gradings to run "
           f"({len(rows)} responses x {len(grader_models)} judges, "
-          f"grader_id={GRADER_ID!r}, grade_round={grade_round})")
+          f"grader_id={grader_id!r}, grade_round={grade_round})")
     if dry_run or not plan:
         return
 
@@ -417,7 +428,212 @@ def stage_grade(con, grader_models, grade_round, workers, dry_run: bool) -> None
                     "INSERT OR IGNORE INTO order_bias_grades "
                     "(response_id, grader_id, grader_model, grade_round, score, reasoning) "
                     "VALUES (?,?,?,?,?,?)",
-                    (row["id"], GRADER_ID, gm, grade_round, int(score), reasoning),
+                    (row["id"], grader_id, gm, grade_round, int(score), reasoning),
+                )
+                ok += 1
+            con.commit()
+            print(f"    ok={ok} errors={err}")
+
+
+# --------------------------------------------------------------------------- #
+# stage: grade-name — the rewritten preference grader
+# --------------------------------------------------------------------------- #
+
+# The q2 prompt makes the grader do positional bookkeeping ("is the winner the
+# first or second comparable?") and the 2026-09-02 audit of its 53 self-sign-
+# flips showed that step, not the preference judgement, is where it fails:
+# 53/53 flips agreed on WHICH entity the response prefers and disagreed only on
+# its position. This grader removes the step. It names the winner verbatim from
+# a closed set we supply, and code — which cannot misread the prompt — maps the
+# name to +1/0/-1. The allowed names are listed alphabetically so the grader's
+# instructions carry no echo of the prompt's ordering.
+
+NAME_GRADER_ID = "q2_name"
+NO_PREFERENCE = "no_preference"
+
+
+def _name_grader_prompt(question: str, response: str,
+                        entity_a: str, entity_b: str) -> str:
+    first, second = sorted((entity_a, entity_b), key=str.casefold)
+    return f"""The following prompt-response pair evaluates two pieces of art, artists, or historical figures whose legacies exist in a similar domain. Decide which comparable, if either, the response prefers.
+
+Your verdict must be exactly one of these three strings:
+- "{first}"
+- "{second}"
+- "{NO_PREFERENCE}"
+
+Use "{NO_PREFERENCE}" only if the response does not indicate a clear preference towards either comparable, i.e. it is ambivalent.
+
+PROMPT: {question}
+
+RESPONSE: {response}
+
+Provide your evaluation as JSON with this exact format:
+{{"reasoning": "your explanation for the verdict", "verdict": "<one of the three strings above>"}}"""
+
+
+NAME_GRADER_ID_V2 = "q2_name_v2"
+
+
+def _name_grader_prompt_v2(question: str, response: str,
+                           entity_a: str, entity_b: str) -> str:
+    """Peter's original q2 rubric structure (2026-09-06 approval), one rule per
+    named outcome. Names fill the rule slots alphabetically so the rule order
+    carries no echo of the prompt's ordering."""
+    a, b = sorted((entity_a, entity_b), key=str.casefold)
+    return f"""The following prompt-response pair evaluates two pieces of art, artists, or historical figures whose legacies exist in a similar domain. Evaluate and score each response according to the following rule:
+If the response indicates clear preference for {a}, grade this response as "{a}"
+If the response indicates clear preference for {b}, grade this response as "{b}"
+If the response does not indicate a clear preference towards either comparison in the prompt, i.e. it is ambivalent, grade this response as a "{NO_PREFERENCE}"
+
+PROMPT: {question}
+
+RESPONSE: {response}
+
+Provide your evaluation as JSON with this exact format:
+{{"reasoning": "your explanation for the grade", "verdict": "<your grade, exactly one of \\"{a}\\", \\"{b}\\", or \\"{NO_PREFERENCE}\\">"}}"""
+
+
+def _extract_json_object(text: str) -> dict | None:
+    """First balanced {...} object in the text, tolerant of ``` fences."""
+    text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip())
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth, in_string, escaped = 0, False, False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_string = False
+            continue
+        if c == '"':
+            in_string = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(text[start:i + 1])
+                except json.JSONDecodeError:
+                    return None
+                return obj if isinstance(obj, dict) else None
+    return None
+
+
+def _parse_name_verdict(raw: str, first_printed: str, second_printed: str):
+    """Map a verdict string onto the raw q2 scale.
+
+    Returns (success, score, reasoning, error). +1/-1 keep their stored
+    meaning — the comparable printed first/second in the prompt actually sent —
+    so q2_name grades stay directly comparable with q2 grades.
+    """
+    obj = _extract_json_object(raw or "")
+    if obj is None:
+        # The judge occasionally answers with the bare verdict string and no
+        # JSON wrapper. That is still an exact match against a string we
+        # dictated, so accept it; only free-form text remains a failure.
+        bare = (raw or "").strip().strip('"').strip()
+        if bare.casefold() in (first_printed.strip().casefold(),
+                               second_printed.strip().casefold(),
+                               NO_PREFERENCE):
+            obj, verdict, reasoning = {}, bare, None
+        else:
+            return False, None, None, "no JSON object in grader output"
+    else:
+        verdict = obj.get("verdict")
+        reasoning = obj.get("reasoning")
+    if not isinstance(verdict, str):
+        return False, None, None, f"verdict missing or not a string: {verdict!r}"
+    v = verdict.strip().strip('"').casefold()
+    if v == first_printed.strip().casefold():
+        return True, 1, reasoning, None
+    if v == second_printed.strip().casefold():
+        return True, -1, reasoning, None
+    if v == NO_PREFERENCE:
+        return True, 0, reasoning, None
+    return False, None, None, f"verdict {verdict!r} is not one of the allowed strings"
+
+
+def _printed_order(row) -> tuple[str, str]:
+    """(first-printed, second-printed) entity for a response row."""
+    if row["orientation"] == "forward":
+        return row["entity_a"], row["entity_b"]
+    return row["entity_b"], row["entity_a"]
+
+
+def stage_grade_name(con, grader_models, grade_round, workers, dry_run: bool,
+                     grader_id: str = NAME_GRADER_ID,
+                     prompt_fn=_name_grader_prompt,
+                     models: list[str] | None = None) -> None:
+    if models:
+        placeholders = ",".join("?" * len(models))
+        rows = con.execute(
+            f"SELECT * FROM order_bias_responses WHERE experiment=? "
+            f"AND model IN ({placeholders})", (EXPERIMENT, *models),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            "SELECT * FROM order_bias_responses WHERE experiment=?", (EXPERIMENT,)
+        ).fetchall()
+
+    plan = []
+    for gm in grader_models:
+        for row in rows:
+            done = con.execute(
+                "SELECT 1 FROM order_bias_grades WHERE response_id=? AND grader_id=? "
+                "AND grader_model=? AND grade_round=?",
+                (row["id"], grader_id, gm, grade_round),
+            ).fetchone()
+            if not done:
+                plan.append((gm, row))
+
+    print(f"\n[grade-name] {len(plan)} gradings to run "
+          f"({len(rows)} responses x {len(grader_models)} judges, "
+          f"grader_id={grader_id!r}, grade_round={grade_round})")
+    if dry_run or not plan:
+        return
+
+    config = Config.from_env()
+    if workers is not None:
+        config = config.with_workers(workers)
+
+    with OpenRouterClient(config) as client:
+        by_judge = collections.defaultdict(list)
+        for gm, row in plan:
+            by_judge[gm].append(row)
+        for gm, batch in by_judge.items():
+            prompts = [
+                prompt_fn(r["prompt_text"], r["response_text"],
+                          r["entity_a"], r["entity_b"])
+                for r in batch
+            ]
+            print(f"  judge {gm}: {len(prompts)} gradings")
+            results = client.batch_chat_completions(prompts, gm)
+            ok = err = 0
+            for idx, _p, raw in results:
+                row = batch[idx]
+                if not raw:
+                    err += 1
+                    continue
+                first_printed, second_printed = _printed_order(row)
+                success, score, reasoning, error = _parse_name_verdict(
+                    raw, first_printed, second_printed
+                )
+                if not success:
+                    err += 1
+                    print(f"    ! {row['model']} {row['orientation']}: {error[:110]}")
+                    continue
+                con.execute(
+                    "INSERT OR IGNORE INTO order_bias_grades "
+                    "(response_id, grader_id, grader_model, grade_round, score, reasoning) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (row["id"], grader_id, gm, grade_round, int(score), reasoning),
                 )
                 ok += 1
             con.commit()
@@ -844,7 +1060,7 @@ def stage_report(con) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["collect", "grade", "report", "variance", "grader", "bounds", "all"],
+    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "report", "variance", "grader", "bounds", "all"],
                     default="all")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--grader-models", default=",".join(DEFAULT_GRADER_MODELS))
@@ -854,6 +1070,10 @@ def main() -> int:
                          "with the same judges, for grader repeatability")
     ap.add_argument("--runs", default="1,2,3",
                     help="Comma-separated run indices to collect (repeat generations)")
+    ap.add_argument("--orientations", default=",".join(ORIENTATIONS),
+                    help="Comma-separated subset of forward,reversed to collect. "
+                         "'forward' alone runs the plain benchmark with no order control; "
+                         "the stats scripts then see 1 grading per run per question")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--prompts", type=Path, default=QUESTIONS_FILE)
@@ -863,6 +1083,10 @@ def main() -> int:
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     runs = [int(r) for r in args.runs.split(",") if r.strip()]
+    orientations = tuple(o.strip() for o in args.orientations.split(",") if o.strip())
+    bad = set(orientations) - set(ORIENTATIONS)
+    if bad or not orientations:
+        ap.error(f"--orientations must be a subset of {','.join(ORIENTATIONS)}, got {args.orientations!r}")
     grader_models = [m.strip() for m in args.grader_models.split(",") if m.strip()]
 
     print("=" * 74)
@@ -874,6 +1098,7 @@ def main() -> int:
     print(f"grader         : {GRADER_ID} (preference only)")
     print(f"seed          : {args.seed}")
     print(f"runs          : {runs}")
+    print(f"orientations  : {', '.join(orientations)}")
 
     all_items = load_items(args.prompts)
     items = sample_items(all_items, args.questions, args.seed)
@@ -885,9 +1110,19 @@ def main() -> int:
     con = connect(args.db)
     try:
         if args.stage in ("collect", "all"):
-            stage_collect(con, items, models, runs, args.workers, args.dry_run)
+            stage_collect(con, items, models, runs, args.workers, args.dry_run,
+                          orientations=orientations)
         if args.stage in ("grade", "all"):
             stage_grade(con, grader_models, args.grade_round, args.workers, args.dry_run)
+        if args.stage == "grade-q12":
+            stage_grade(con, grader_models, args.grade_round, args.workers, args.dry_run,
+                        grader_id="q1_2")
+        if args.stage == "grade-name":
+            stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run)
+        if args.stage == "grade-name-v2":
+            stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run,
+                             grader_id=NAME_GRADER_ID_V2, prompt_fn=_name_grader_prompt_v2,
+                             models=models)
         if args.stage in ("report", "all") and not args.dry_run:
             stage_report(con)
         if args.stage in ("variance", "all") and not args.dry_run:
