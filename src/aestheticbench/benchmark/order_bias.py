@@ -617,12 +617,14 @@ def stage_grade_name(con, grader_models, grade_round, workers, dry_run: bool,
                      models: list[str] | None = None,
                      runs: list[int] | None = None,
                      orientations: tuple[str, ...] | None = None,
-                     require_voice: bool = False) -> None:
-    """Grade every response of the experiment (narrowed by models, runs and
-    orientations when given). With require_voice, an output without a valid
+                     require_voice: bool = False,
+                     response_ids: list[int] | None = None) -> None:
+    """Grade every response of the experiment (narrowed by models, runs,
+    orientations and response_ids when given). With require_voice, an output without a valid
     voice is a failed grading: it is not stored, so the next run retries it."""
     sql, params = "SELECT * FROM order_bias_responses WHERE experiment=?", [EXPERIMENT]
-    for col, vals in (("model", models), ("run_index", runs), ("orientation", orientations)):
+    for col, vals in (("model", models), ("run_index", runs), ("orientation", orientations),
+                      ("id", response_ids)):
         if vals:
             sql += f" AND {col} IN ({','.join('?' * len(vals))})"
             params += list(vals)
@@ -1127,6 +1129,10 @@ def main() -> int:
                     help="Comma-separated subset of forward,reversed to collect. "
                          "The default collects only the written order; "
                          "forward,reversed is the order-controlled design")
+    ap.add_argument("--response-ids", default="",
+                    help="Comma-separated order_bias_responses ids to grade (grade-commit-voice "
+                         "only). Overrides --runs/--orientations, since a hand-picked sample "
+                         "spans both orders and every generation")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--prompts", type=Path, default=QUESTIONS_FILE)
@@ -1177,12 +1183,16 @@ def main() -> int:
                              grader_id=NAME_GRADER_ID_V2, prompt_fn=_name_grader_prompt_v2,
                              models=models)
         if args.stage == "grade-commit-voice":
-            # Narrowed by --runs/--orientations (default: run 1, written order).
+            # Narrowed by --runs/--orientations (default: run 1, written order),
+            # or by an explicit --response-ids sample, which replaces both.
+            ids = [int(i) for i in args.response_ids.split(",") if i.strip()]
             stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run,
                              grader_id=COMMIT_VOICE_GRADER_ID,
                              prompt_fn=_commit_voice_grader_prompt,
-                             models=models, runs=runs, orientations=orientations,
-                             require_voice=True)
+                             models=models,
+                             runs=None if ids else runs,
+                             orientations=None if ids else orientations,
+                             require_voice=True, response_ids=ids or None)
         if args.stage in ("report", "all") and not args.dry_run:
             stage_report(con)
         if args.stage in ("variance", "all") and not args.dry_run:

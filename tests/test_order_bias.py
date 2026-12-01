@@ -272,6 +272,14 @@ class TestCommitAndVoiceStage:
         rows = con.execute("SELECT response_id, score, voice FROM order_bias_grades").fetchall()
         assert [tuple(r) for r in rows] == [(1, 1, "not_own_voice")]
 
+    def test_response_ids_grade_exactly_that_sample(self, tmp_path, monkeypatch):
+        """A hand-picked sample spans orders and generations, so ids alone decide."""
+        con = self._db(tmp_path)
+        out = '{"verdict": "Lizzo", "voice": "own_voice"}'
+        self._run(monkeypatch, con, [out, out], response_ids=[2, 3])
+        ids = [r[0] for r in con.execute("SELECT response_id FROM order_bias_grades ORDER BY 1")]
+        assert ids == [2, 3]
+
 
 class TestVoiceMigration:
     def test_existing_grades_gain_a_null_voice(self, tmp_path):
