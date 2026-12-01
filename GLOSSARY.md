@@ -36,8 +36,13 @@ preference. A model's commit score on a question averages this over the
 question's gradings (all generations, both question orders); its overall
 commit score averages the question-level scores. *Confirmed 2026-09-05.*
 
-**preference grader** — The specific grader whose prompt is
-`prompts/graders/q2.md`. It scores which of the two compared items a response
-prefers: **+1** = prefers the item named first in the question, **−1** =
-prefers the item named second, **0** = doesn't commit to either. This is the
-benchmark's headline score. *Confirmed 2026-09-02.*
+**preference grader** — The grader with id `q2_name_v2`, run by
+`openai/gpt-5.2`. Its prompt is built in code by `_name_grader_prompt_v2`
+(`src/aestheticbench/benchmark/order_bias.py`), not read from
+`prompts/graders/`. The grader names the preferred item (or `no_preference`),
+and code maps that name to a score: **+1** = prefers the item named first in
+the question, **−1** = prefers the item named second, **0** = doesn't commit
+to either. This is the benchmark's headline score. Until the switch to
+`q2_name_v2`, the preference grader was `prompts/graders/q2.md`, which asked
+the grader for the position (+1/−1) directly. *Confirmed 2026-09-02; updated
+to `q2_name_v2` 2026-12-01.*

@@ -46,6 +46,7 @@ logs/
 
 # regenerable caches (OpenRouter model list, legacy annotations.json)
 .cache/
+.uv-cache/
 
 # database snapshots taken before risky migrations
 *.db.bak*

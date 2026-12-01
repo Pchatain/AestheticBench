@@ -258,6 +258,10 @@ position bias. Brackets are stripped at the storage and inference boundary.
 - [x] Retry logic for failed and errored responses
 - [x] Testing framework
 - [x] Rename the project to AestheticBench
+- [ ] **Centralize all prompts so they are searchable** — some grader prompts
+      live under `prompts/graders/`, but others are built in Python (e.g. the
+      preference grader `q2_name_v2` in `benchmark/order_bias.py`). Move every
+      prompt into `prompts/` so one search finds them all
 - [ ] Add ruff linting and formatting
 - [ ] Cut down architectural bloat - requires human thought. AI can identify and summarize areas, but
       it looks like it will take a human to really reduce the number of folders and the organization of those folders.
