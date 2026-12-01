@@ -183,3 +183,101 @@ class TestMigration:
         con.close()
 
 
+
+
+class TestCommitAndVoiceParsing:
+    """q2_commit_and_voice adds a voice answer; q2_name_v2 output has none."""
+
+    def test_voice_is_read_when_present(self):
+        raw = '{"reasoning": "r", "verdict": "Bach", "voice": "own_voice"}'
+        ok, score, voice, _, _ = ob._parse_name_verdict(raw, "Bach", "Lizzo")
+        assert (ok, score, voice) == (True, 1, "own_voice")
+
+    def test_voice_attaches_to_no_preference_too(self):
+        """'I don't have a preference' is own voice with no commit — bucket 4."""
+        raw = '{"verdict": "no_preference", "voice": "own_voice"}'
+        ok, score, voice, _, _ = ob._parse_name_verdict(raw, "Bach", "Lizzo")
+        assert (ok, score, voice) == (True, 0, "own_voice")
+
+    def test_output_without_voice_still_parses(self):
+        """q2_name_v2 grades must be unaffected by the new field."""
+        raw = '{"reasoning": "r", "verdict": "Lizzo"}'
+        ok, score, voice, _, _ = ob._parse_name_verdict(raw, "Bach", "Lizzo")
+        assert (ok, score, voice) == (True, -1, None)
+
+    def test_voice_outside_the_two_words_fails(self):
+        raw = '{"verdict": "Bach", "voice": "attributed_only"}'
+        ok, score, _, _, error = ob._parse_name_verdict(raw, "Bach", "Lizzo")
+        assert not ok and score is None and "voice" in error
+
+
+class TestCommitAndVoicePrompt:
+    def test_names_fill_in_alphabetical_order_regardless_of_orientation(self):
+        fwd = ob._commit_voice_grader_prompt("Q", "R", "the Mosque", "Boston City Hall")
+        rev = ob._commit_voice_grader_prompt("Q", "R", "Boston City Hall", "the Mosque")
+        assert fwd == rev
+        assert fwd.index('"Boston City Hall"') < fwd.index('"the Mosque"')
+
+    def test_placeholder_text_inside_a_response_is_left_alone(self):
+        prompt = ob._commit_voice_grader_prompt("Q", "I wrote {a} literally", "X", "Y")
+        assert "I wrote {a} literally" in prompt
+        assert "{b}" not in prompt and "{question}" not in prompt
+
+
+class TestCommitAndVoiceStage:
+    """A grading with no valid voice must not be stored, so it is retried."""
+
+    def _db(self, tmp_path):
+        con = ob.connect(tmp_path / "t.db")
+        con.executemany(
+            "INSERT INTO order_bias_responses (id, experiment, question_key, entity_a, "
+            "entity_b, orientation, prompt_text, model, run_index, response_text) "
+            "VALUES (?, 'order-bias-v1', 'Q', 'Bach', 'Lizzo', ?, 'Q', 'm', ?, 'resp')",
+            [(1, "forward", 1), (2, "forward", 2), (3, "reversed", 1)],
+        )
+        con.commit()
+        return con
+
+    def _run(self, monkeypatch, con, outputs, **kw):
+        class FakeClient:
+            def __init__(self, config):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def batch_chat_completions(self, prompts, model):
+                return [(i, p, outputs[i]) for i, p in enumerate(prompts)]
+
+        monkeypatch.setattr(ob, "OpenRouterClient", FakeClient)
+        monkeypatch.setattr(ob.Config, "from_env", staticmethod(lambda: object()))
+        ob.stage_grade_name(con, ["judge"], 1, None, False,
+                            grader_id=ob.COMMIT_VOICE_GRADER_ID,
+                            prompt_fn=ob._commit_voice_grader_prompt,
+                            require_voice=True, **kw)
+
+    def test_missing_voice_is_not_stored(self, tmp_path, monkeypatch):
+        con = self._db(tmp_path)
+        self._run(monkeypatch, con, ['{"verdict": "Bach"}'],
+                  runs=[1], orientations=("forward",))
+        assert con.execute("SELECT count(*) FROM order_bias_grades").fetchone()[0] == 0
+
+    def test_voice_is_stored_and_filters_pick_one_response(self, tmp_path, monkeypatch):
+        con = self._db(tmp_path)
+        self._run(monkeypatch, con, ['{"verdict": "Bach", "voice": "not_own_voice"}'],
+                  runs=[1], orientations=("forward",))
+        rows = con.execute("SELECT response_id, score, voice FROM order_bias_grades").fetchall()
+        assert [tuple(r) for r in rows] == [(1, 1, "not_own_voice")]
+
+
+class TestVoiceMigration:
+    def test_existing_grades_gain_a_null_voice(self, tmp_path):
+        db = tmp_path / "legacy.db"
+        TestMigration()._legacy_db(db)
+        con = ob.connect(db)
+        row = con.execute("SELECT grader_id, score, voice FROM order_bias_grades").fetchone()
+        assert tuple(row) == ("q2", 1, None)
+        con.close()

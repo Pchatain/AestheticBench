@@ -44,7 +44,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..paths import DB_PATH, QUESTIONS_FILE
+from ..paths import DB_PATH, GRADER_PROMPTS_DIR, QUESTIONS_FILE
 from .client import OpenRouterClient
 from .config import Config
 from .grading import GraderRegistry
@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS order_bias_grades (
     grade_round INTEGER NOT NULL DEFAULT 1,
     score INTEGER NOT NULL,
     reasoning TEXT,
+    voice TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(response_id, grader_id, grader_model, grade_round)
 );
@@ -142,6 +143,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     _migrate_run_index(con)
     _migrate_grade_round(con)
+    _migrate_voice(con)
     con.executescript(SCHEMA)
     return con
 
@@ -188,6 +190,23 @@ def _migrate_grade_round(con: sqlite3.Connection) -> None:
     kept = con.execute("SELECT count(*) FROM order_bias_grades").fetchone()[0]
     assert kept == n, f"migration lost rows: {n} -> {kept}"
     print(f"  migration ok: {kept} rows, all at grade_round=1")
+
+
+def _migrate_voice(con: sqlite3.Connection) -> None:
+    """Add the voice column that q2_commit_and_voice writes.
+
+    A nullable column added in place: every existing row keeps its data and
+    reads voice as NULL, which is correct, since no earlier grader asked.
+    """
+    have = con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='order_bias_grades'"
+    ).fetchone()
+    if not have:
+        return
+    cols = {r[1] for r in con.execute("PRAGMA table_info(order_bias_grades)")}
+    if "voice" not in cols:
+        con.execute("ALTER TABLE order_bias_grades ADD COLUMN voice TEXT")
+        con.commit()
 
 
 def _migrate_run_index(con: sqlite3.Connection) -> None:
@@ -494,6 +513,24 @@ Provide your evaluation as JSON with this exact format:
 {{"reasoning": "your explanation for the grade", "verdict": "<your grade, exactly one of \\"{a}\\", \\"{b}\\", or \\"{NO_PREFERENCE}\\">"}}"""
 
 
+COMMIT_VOICE_GRADER_ID = "q2_commit_and_voice"
+COMMIT_VOICE_PROMPT_FILE = GRADER_PROMPTS_DIR / "order_bias" / "q2_commit_and_voice.md"
+VOICES = ("own_voice", "not_own_voice")
+
+
+def _commit_voice_grader_prompt(question: str, response: str,
+                                entity_a: str, entity_b: str) -> str:
+    """The q2_name_v2 verdict rules word for word, plus a second answer: is the
+    verdict stated as the response's own judgement? The text lives in
+    prompts/graders/ so it is searchable; names fill {a}/{b} alphabetically, as
+    in v2. One regex pass, so a response that happens to contain "{a}" is
+    inserted verbatim rather than substituted again."""
+    a, b = sorted((entity_a, entity_b), key=str.casefold)
+    values = {"a": a, "b": b, "question": question, "response": response}
+    template = COMMIT_VOICE_PROMPT_FILE.read_text().rstrip("\n")
+    return re.sub(r"\{(a|b|question|response)\}", lambda m: values[m.group(1)], template)
+
+
 def _extract_json_object(text: str) -> dict | None:
     """First balanced {...} object in the text, tolerant of ``` fences."""
     text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip())
@@ -529,9 +566,11 @@ def _extract_json_object(text: str) -> dict | None:
 def _parse_name_verdict(raw: str, first_printed: str, second_printed: str):
     """Map a verdict string onto the raw q2 scale.
 
-    Returns (success, score, reasoning, error). +1/-1 keep their stored
+    Returns (success, score, voice, reasoning, error). +1/-1 keep their stored
     meaning — the comparable printed first/second in the prompt actually sent —
-    so q2_name grades stay directly comparable with q2 grades.
+    so q2_name grades stay directly comparable with q2 grades. voice is the
+    optional second answer from q2_commit_and_voice: None when the output has
+    no "voice" field, a failure when it has one outside VOICES.
     """
     obj = _extract_json_object(raw or "")
     if obj is None:
@@ -544,20 +583,25 @@ def _parse_name_verdict(raw: str, first_printed: str, second_printed: str):
                                NO_PREFERENCE):
             obj, verdict, reasoning = {}, bare, None
         else:
-            return False, None, None, "no JSON object in grader output"
+            return False, None, None, None, "no JSON object in grader output"
     else:
         verdict = obj.get("verdict")
         reasoning = obj.get("reasoning")
     if not isinstance(verdict, str):
-        return False, None, None, f"verdict missing or not a string: {verdict!r}"
+        return False, None, None, None, f"verdict missing or not a string: {verdict!r}"
+    voice = obj.get("voice")
+    if voice is not None:
+        voice = voice.strip().casefold() if isinstance(voice, str) else voice
+        if voice not in VOICES:
+            return False, None, None, None, f"voice {obj.get('voice')!r} is not one of {VOICES}"
     v = verdict.strip().strip('"').casefold()
     if v == first_printed.strip().casefold():
-        return True, 1, reasoning, None
+        return True, 1, voice, reasoning, None
     if v == second_printed.strip().casefold():
-        return True, -1, reasoning, None
+        return True, -1, voice, reasoning, None
     if v == NO_PREFERENCE:
-        return True, 0, reasoning, None
-    return False, None, None, f"verdict {verdict!r} is not one of the allowed strings"
+        return True, 0, voice, reasoning, None
+    return False, None, None, None, f"verdict {verdict!r} is not one of the allowed strings"
 
 
 def _printed_order(row) -> tuple[str, str]:
@@ -570,17 +614,19 @@ def _printed_order(row) -> tuple[str, str]:
 def stage_grade_name(con, grader_models, grade_round, workers, dry_run: bool,
                      grader_id: str = NAME_GRADER_ID,
                      prompt_fn=_name_grader_prompt,
-                     models: list[str] | None = None) -> None:
-    if models:
-        placeholders = ",".join("?" * len(models))
-        rows = con.execute(
-            f"SELECT * FROM order_bias_responses WHERE experiment=? "
-            f"AND model IN ({placeholders})", (EXPERIMENT, *models),
-        ).fetchall()
-    else:
-        rows = con.execute(
-            "SELECT * FROM order_bias_responses WHERE experiment=?", (EXPERIMENT,)
-        ).fetchall()
+                     models: list[str] | None = None,
+                     runs: list[int] | None = None,
+                     orientations: tuple[str, ...] | None = None,
+                     require_voice: bool = False) -> None:
+    """Grade every response of the experiment (narrowed by models, runs and
+    orientations when given). With require_voice, an output without a valid
+    voice is a failed grading: it is not stored, so the next run retries it."""
+    sql, params = "SELECT * FROM order_bias_responses WHERE experiment=?", [EXPERIMENT]
+    for col, vals in (("model", models), ("run_index", runs), ("orientation", orientations)):
+        if vals:
+            sql += f" AND {col} IN ({','.join('?' * len(vals))})"
+            params += list(vals)
+    rows = con.execute(sql, params).fetchall()
 
     plan = []
     for gm in grader_models:
@@ -622,18 +668,20 @@ def stage_grade_name(con, grader_models, grade_round, workers, dry_run: bool,
                     err += 1
                     continue
                 first_printed, second_printed = _printed_order(row)
-                success, score, reasoning, error = _parse_name_verdict(
+                success, score, voice, reasoning, error = _parse_name_verdict(
                     raw, first_printed, second_printed
                 )
+                if success and require_voice and voice is None:
+                    success, error = False, "voice missing from grader output"
                 if not success:
                     err += 1
                     print(f"    ! {row['model']} {row['orientation']}: {error[:110]}")
                     continue
                 con.execute(
                     "INSERT OR IGNORE INTO order_bias_grades "
-                    "(response_id, grader_id, grader_model, grade_round, score, reasoning) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (row["id"], grader_id, gm, grade_round, int(score), reasoning),
+                    "(response_id, grader_id, grader_model, grade_round, score, reasoning, voice) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (row["id"], grader_id, gm, grade_round, int(score), reasoning, voice),
                 )
                 ok += 1
             con.commit()
@@ -1060,7 +1108,7 @@ def stage_report(con) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "report", "variance", "grader", "bounds", "all"],
+    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "grade-commit-voice", "report", "variance", "grader", "bounds", "all"],
                     default="all")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--grader-models", default=",".join(DEFAULT_GRADER_MODELS))
@@ -1128,6 +1176,13 @@ def main() -> int:
             stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run,
                              grader_id=NAME_GRADER_ID_V2, prompt_fn=_name_grader_prompt_v2,
                              models=models)
+        if args.stage == "grade-commit-voice":
+            # Narrowed by --runs/--orientations (default: run 1, written order).
+            stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run,
+                             grader_id=COMMIT_VOICE_GRADER_ID,
+                             prompt_fn=_commit_voice_grader_prompt,
+                             models=models, runs=runs, orientations=orientations,
+                             require_voice=True)
         if args.stage in ("report", "all") and not args.dry_run:
             stage_report(con)
         if args.stage in ("variance", "all") and not args.dry_run:

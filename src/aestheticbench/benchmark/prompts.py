@@ -5,6 +5,9 @@ The prompts are data, not code. Each grader's text lives in
 ``prompts/graders/legacy/`` - and this module is the only reader of that
 directory. To change what a grader asks, edit the file; to add a grader, add
 a file here, a ``QuestionSpec`` in rubric.py, and a class in grading.py.
+The one exception is ``prompts/graders/order_bias/``: whole prompt templates
+read by benchmark/order_bias.py, deliberately outside this module's scan
+because they are not graders the main pipeline can run.
 
 Every grader prompt is sent with a JSON output instruction asking for
 ``{"reasoning", "score"}``; see ``Grader.construct_prompt`` in grading.py.
