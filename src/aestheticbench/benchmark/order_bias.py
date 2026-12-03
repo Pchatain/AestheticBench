@@ -1145,8 +1145,8 @@ def main() -> int:
                          "forward,reversed is the order-controlled design")
     ap.add_argument("--response-ids", default="",
                     help="Comma-separated order_bias_responses ids to grade (grade-commit-voice "
-                         "and grade-draft). Overrides --runs/--orientations, since a hand-picked sample "
-                         "spans both orders and every generation")
+                         "and grade-draft). Overrides --models/--runs/--orientations, since a hand-picked sample "
+                         "spans models, both orders and every generation")
     ap.add_argument("--draft", default="",
                     help="grade-draft only: a candidate 0/1 prompt, the file name (no .md) "
                          "under prompts/graders/order_bias/; also used as its grader_id")
@@ -1206,7 +1206,7 @@ def main() -> int:
             stage_grade_name(con, grader_models, args.grade_round, args.workers, args.dry_run,
                              grader_id=COMMIT_VOICE_GRADER_ID,
                              prompt_fn=_commit_voice_grader_prompt,
-                             models=models,
+                             models=None if ids else models,
                              runs=None if ids else runs,
                              orientations=None if ids else orientations,
                              require_voice=True, response_ids=ids or None)
