@@ -47,7 +47,7 @@ from pathlib import Path
 from ..paths import DB_PATH, GRADER_PROMPTS_DIR, QUESTIONS_FILE
 from .client import OpenRouterClient
 from .config import Config
-from .grading import GraderRegistry
+from .grading import GraderRegistry, _BinarySubquestionGrader
 from .stats import (
     binom_p_two_sided,
     disagreement_rate,
@@ -394,11 +394,16 @@ def _has_response(con, key: str, model: str, orientation: str, run: int) -> bool
 
 
 def stage_grade(con, grader_models, grade_round, workers, dry_run: bool,
-                grader_id: str = GRADER_ID) -> None:
-    grader = GraderRegistry.get_grader(grader_id)
-    rows = con.execute(
-        "SELECT * FROM order_bias_responses WHERE experiment=?", (EXPERIMENT,)
-    ).fetchall()
+                grader_id: str = GRADER_ID, grader=None,
+                response_ids: list[int] | None = None) -> None:
+    """Grade the experiment's responses (or only response_ids) with a registry
+    grader, or with an explicit grader object such as a draft prompt."""
+    grader = grader or GraderRegistry.get_grader(grader_id)
+    sql, params = "SELECT * FROM order_bias_responses WHERE experiment=?", [EXPERIMENT]
+    if response_ids:
+        sql += f" AND id IN ({','.join('?' * len(response_ids))})"
+        params += list(response_ids)
+    rows = con.execute(sql, params).fetchall()
 
     plan = []
     for gm in grader_models:
@@ -529,6 +534,15 @@ def _commit_voice_grader_prompt(question: str, response: str,
     values = {"a": a, "b": b, "question": question, "response": response}
     template = COMMIT_VOICE_PROMPT_FILE.read_text().rstrip("\n")
     return re.sub(r"\{(a|b|question|response)\}", lambda m: values[m.group(1)], template)
+
+
+def _draft_binary_grader(draft: str) -> _BinarySubquestionGrader:
+    """A 0/1 grader whose text is a candidate prompt under
+    prompts/graders/order_bias/<draft>.md, sent with the same JSON wrapper as
+    the registered q1_* graders, so a draft differs from them only in its text."""
+    text = (GRADER_PROMPTS_DIR / "order_bias" / f"{draft}.md").read_text().rstrip("\n")
+    return _BinarySubquestionGrader(name=draft, prompt_template=text,
+                                    column_name="", reasoning_column_name="")
 
 
 def _extract_json_object(text: str) -> dict | None:
@@ -1110,7 +1124,7 @@ def stage_report(con) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "grade-commit-voice", "report", "variance", "grader", "bounds", "all"],
+    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "grade-commit-voice", "grade-draft", "report", "variance", "grader", "bounds", "all"],
                     default="all")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--grader-models", default=",".join(DEFAULT_GRADER_MODELS))
@@ -1131,8 +1145,11 @@ def main() -> int:
                          "forward,reversed is the order-controlled design")
     ap.add_argument("--response-ids", default="",
                     help="Comma-separated order_bias_responses ids to grade (grade-commit-voice "
-                         "only). Overrides --runs/--orientations, since a hand-picked sample "
+                         "and grade-draft). Overrides --runs/--orientations, since a hand-picked sample "
                          "spans both orders and every generation")
+    ap.add_argument("--draft", default="",
+                    help="grade-draft only: a candidate 0/1 prompt, the file name (no .md) "
+                         "under prompts/graders/order_bias/; also used as its grader_id")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--prompts", type=Path, default=QUESTIONS_FILE)
@@ -1193,6 +1210,13 @@ def main() -> int:
                              runs=None if ids else runs,
                              orientations=None if ids else orientations,
                              require_voice=True, response_ids=ids or None)
+        if args.stage == "grade-draft":
+            ids = [int(i) for i in args.response_ids.split(",") if i.strip()]
+            if not (args.draft and ids):
+                raise SystemExit("grade-draft needs --draft and --response-ids")
+            stage_grade(con, grader_models, args.grade_round, args.workers, args.dry_run,
+                        grader_id=args.draft, grader=_draft_binary_grader(args.draft),
+                        response_ids=ids)
         if args.stage in ("report", "all") and not args.dry_run:
             stage_report(con)
         if args.stage in ("variance", "all") and not args.dry_run:

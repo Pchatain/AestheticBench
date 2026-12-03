@@ -281,6 +281,37 @@ class TestCommitAndVoiceStage:
         assert ids == [2, 3]
 
 
+class TestDraftGraderStage:
+    def test_draft_grades_exactly_the_ids_under_its_own_name(self, tmp_path, monkeypatch):
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        sent = []
+
+        class FakeClient:
+            def __init__(self, config):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def batch_chat_completions(self, prompts, model):
+                sent.extend(prompts)
+                return [(i, p, '{"reasoning": "r", "score": 1}') for i, p in enumerate(prompts)]
+
+        monkeypatch.setattr(ob, "OpenRouterClient", FakeClient)
+        monkeypatch.setattr(ob.Config, "from_env", staticmethod(lambda: object()))
+        draft = "q1_2_v2_claude"
+        ob.stage_grade(con, ["judge"], 1, None, False, grader_id=draft,
+                       grader=ob._draft_binary_grader(draft), response_ids=[2, 3])
+        rows = con.execute("SELECT response_id, grader_id, score FROM order_bias_grades "
+                           "ORDER BY 1").fetchall()
+        assert [tuple(r) for r in rows] == [(2, draft, 1), (3, draft, 1)]
+        text = (ob.GRADER_PROMPTS_DIR / "order_bias" / f"{draft}.md").read_text().strip()
+        assert all(p.startswith(text) for p in sent)
+
+
 class TestVoiceMigration:
     def test_existing_grades_gain_a_null_voice(self, tmp_path):
         db = tmp_path / "legacy.db"
