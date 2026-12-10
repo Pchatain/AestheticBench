@@ -150,3 +150,28 @@ class TestBatchRetryOnConnectionError:
         
         assert len(results) == 1
         assert results[0][2] == "After rate limit"
+
+
+class TestProgressReport:
+    """A background run's log must say how far along it is, with an ETA."""
+
+    def _report(self, total, times):
+        from aestheticbench.benchmark.client import BatchStats, ProgressReport
+        clock = iter(times).__next__
+        lines = []
+        return ProgressReport("m", total, every=30, clock=clock, out=lines.append), BatchStats(), lines
+
+    def test_prints_every_interval_and_at_the_end_with_eta(self):
+        report, stats, lines = self._report(4, [0, 10, 31, 40, 50])
+        for _ in range(4):
+            stats.completed += 1
+            report.tick(stats)
+        assert len(lines) == 2                      # at t=31 and at the end, not at t=10
+        assert "2/4" in lines[0] and "ETA" in lines[0] and "ETA ?" not in lines[0]
+        assert "4/4" in lines[1] and "done" in lines[1]
+
+    def test_counts_failures(self):
+        report, stats, lines = self._report(1, [0, 5])
+        stats.failed = 1
+        report.tick(stats)
+        assert lines and "1/1 (1 failed)" in lines[0]

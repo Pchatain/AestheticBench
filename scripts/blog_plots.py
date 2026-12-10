@@ -105,15 +105,17 @@ def commit_score_figure(per: dict[str, dict[str, float]]) -> go.Figure:
 FAMILIES = {
     "Anthropic": [
         ("claude-opus", ["anthropic/claude-opus-4.1", "anthropic/claude-opus-4.5",
-                         "anthropic/claude-opus-5"]),
+                         "anthropic/claude-opus-5", "anthropic/claude-opus-5.5"]),
         ("claude-sonnet", ["anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-5"]),
     ],
-    "OpenAI": [("gpt", ["openai/gpt-5", "openai/gpt-5.2", "openai/gpt-5.5"])],
+    "OpenAI": [("gpt", ["openai/gpt-5", "openai/gpt-5.2", "openai/gpt-5.5",
+                        "openai/gpt-6.2-astra"])],
     "DeepSeek": [("deepseek", ["deepseek/deepseek-chat-v3-0324",
-                               "deepseek/deepseek-v3.2", "deepseek/deepseek-v4-pro"])],
-    "xAI": [("grok", ["x-ai/grok-4.5", "x-ai/grok-4.6"])],
+                               "deepseek/deepseek-v3.2", "deepseek/deepseek-v4-pro",
+                               "deepseek/deepseek-v4-pro-0813"])],
+    "xAI": [("grok", ["x-ai/grok-4.5", "x-ai/grok-4.6", "x-ai/grok-4.7"])],
     "Google": [("gemini", ["google/gemini-2.5-pro", "google/gemini-3.1-pro-preview",
-                           "google/gemini-4-argon"])],
+                           "google/gemini-4-argon", "google/gemini-4-neon"])],
 }
 SERIES_2 = "#eb6834"  # categorical slot 2 (orange), for the second family in a panel
 
@@ -173,7 +175,8 @@ def generations_figure(per: dict[str, dict[str, float]]) -> go.Figure:
     return fig
 
 
-# OpenRouter listing dates (fetched 2026-10-26), a close proxy for release date.
+# OpenRouter listing dates (fetched 2026-10-26; the last nine 2026-12-10), a close
+# proxy for release date.
 RELEASE_DATES = {
     "anthropic/claude-opus-4.1": "2025-08-05",
     "anthropic/claude-opus-4.5": "2025-11-24",
@@ -195,6 +198,15 @@ RELEASE_DATES = {
     "x-ai/grok-4.5": "2026-07-08",
     "x-ai/grok-4.6": "2026-08-12",
     "z-ai/glm-5.3": "2026-08-18",
+    "anthropic/claude-opus-5.5": "2026-09-22",
+    "anthropic/claude-fable-5.2": "2026-11-09",
+    "google/gemini-4-neon": "2026-11-18",
+    "x-ai/grok-4.7": "2026-09-21",
+    "moonshotai/kimi-k3.1-pro": "2026-10-23",
+    "z-ai/glm-5.4": "2026-12-01",
+    "deepseek/deepseek-v4-pro-0813": "2026-08-12",
+    "mistralai/mistral-large-4-0": "2026-10-06",
+    "openai/gpt-6.2-astra": "2026-11-17",
 }
 
 # One fixed (color, marker symbol) per company, assigned in palette order.

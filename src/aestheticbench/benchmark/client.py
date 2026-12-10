@@ -2,6 +2,7 @@
 
 import httpx
 import random
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,6 +32,42 @@ class BatchStats:
             "rate_limited": self.rate_limited,
             "current_concurrency": self.current_concurrency,
         }
+
+
+def _write_flushed(line: str) -> None:
+    # Flushed, because stdout piped to a log is block-buffered: unflushed
+    # lines would only appear when the run ends, defeating the point.
+    tqdm.write(line)
+    sys.stdout.flush()
+
+
+class ProgressReport:
+    """Plain progress lines with an ETA, for logs.
+
+    tqdm's bar redraws one line with carriage returns, which is unreadable once
+    piped to a file. This prints a whole line every `every` seconds and at the
+    end, so a background run's log always says how far along it is.
+    """
+
+    def __init__(self, label: str, total: int, every: float = 30.0,
+                 clock: Callable[[], float] = time.monotonic,
+                 out: Optional[Callable[[str], None]] = None):
+        self.label, self.total, self.every = label, total, every
+        self.clock, self.out = clock, out or _write_flushed
+        self.start = self.last = clock()
+
+    def tick(self, stats: "BatchStats") -> None:
+        now = self.clock()
+        done = stats.completed + stats.failed
+        if done < self.total and now - self.last < self.every:
+            return
+        self.last = now
+        elapsed = now - self.start
+        rate = done / elapsed if elapsed > 0 else 0.0
+        eta = (f"ETA {time.strftime('%H:%M', time.localtime(time.time() + (self.total - done) / rate))}"
+               if 0 < done < self.total and rate > 0 else "done" if done >= self.total else "ETA ?")
+        self.out(f"  [progress] {self.label}: {done}/{self.total} "
+                 f"({stats.failed} failed), {rate * 60:.0f}/min, {eta}")
 
 
 class OpenRouterClient:
@@ -309,6 +346,7 @@ class OpenRouterClient:
 
         # Sequential mode when max_workers is 0
         if max_workers == 0:
+            report = ProgressReport(model, len(messages))
             for i, message in tqdm(
                 enumerate(messages),
                 total=len(messages),
@@ -322,7 +360,10 @@ class OpenRouterClient:
                     stats.completed += 1
                 else:
                     stats.failed += 1
+                report.tick(stats)
             return results
+
+        report = ProgressReport(model, len(messages))
 
         # Parallel mode with ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -352,7 +393,8 @@ class OpenRouterClient:
                             pbar.set_description(f"Processing ({stats.current_concurrency} workers)")
                     
                     pbar.update(1)
-                    
+                    report.tick(stats)
+
                     if on_status:
                         on_status(stats)
 
