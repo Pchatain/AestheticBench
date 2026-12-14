@@ -43,6 +43,7 @@ build/
 # analysis files
 /*.csv
 logs/
+results/
 
 # regenerable caches (OpenRouter model list, legacy annotations.json)
 .cache/
