@@ -29,6 +29,11 @@ collecting it.
     uv run python -m aestheticbench.benchmark.order_bias --stage grade
     uv run python -m aestheticbench.benchmark.order_bias --stage report
 
+Graders newer than q2 have their own stages: grade-commit-voice (verdict plus
+own-voice), grade-draft (a candidate 0/1 prompt) and grade-combined (verdict,
+voice and relativism in one call). Their prompts live in
+prompts/graders/order_bias/.
+
 (scripts/order_bias.py stays as a thin alias for the old invocation.)
 """
 
@@ -393,18 +398,20 @@ def _has_response(con, key: str, model: str, orientation: str, run: int) -> bool
 # --------------------------------------------------------------------------- #
 
 
-def stage_grade(con, grader_models, grade_round, workers, dry_run: bool,
-                grader_id: str = GRADER_ID, grader=None,
-                response_ids: list[int] | None = None) -> None:
-    """Grade the experiment's responses (or only response_ids) with a registry
-    grader, or with an explicit grader object such as a draft prompt."""
-    grader = grader or GraderRegistry.get_grader(grader_id)
+def _select_responses(con, models=None, runs=None, orientations=None, response_ids=None):
+    """The experiment's responses, narrowed by any filter that is given."""
     sql, params = "SELECT * FROM order_bias_responses WHERE experiment=?", [EXPERIMENT]
-    if response_ids:
-        sql += f" AND id IN ({','.join('?' * len(response_ids))})"
-        params += list(response_ids)
-    rows = con.execute(sql, params).fetchall()
+    for col, vals in (("model", models), ("run_index", runs), ("orientation", orientations),
+                      ("id", response_ids)):
+        if vals:
+            sql += f" AND {col} IN ({','.join('?' * len(vals))})"
+            params += list(vals)
+    return con.execute(sql, params).fetchall()
 
+
+def _ungraded(con, rows, grader_models, grader_id: str, grade_round: int):
+    """(judge, row) pairs that have no grade yet under grader_id, so every
+    stage is resumable: rerunning it only fills what is missing."""
     plan = []
     for gm in grader_models:
         for row in rows:
@@ -414,6 +421,17 @@ def stage_grade(con, grader_models, grade_round, workers, dry_run: bool,
             ).fetchone()
             if not done:
                 plan.append((gm, row))
+    return plan
+
+
+def stage_grade(con, grader_models, grade_round, workers, dry_run: bool,
+                grader_id: str = GRADER_ID, grader=None,
+                response_ids: list[int] | None = None) -> None:
+    """Grade the experiment's responses (or only response_ids) with a registry
+    grader, or with an explicit grader object such as a draft prompt."""
+    grader = grader or GraderRegistry.get_grader(grader_id)
+    rows = _select_responses(con, response_ids=response_ids)
+    plan = _ungraded(con, rows, grader_models, grader_id, grade_round)
 
     print(f"\n[grade] {len(plan)} gradings to run "
           f"({len(rows)} responses x {len(grader_models)} judges, "
@@ -523,17 +541,106 @@ COMMIT_VOICE_PROMPT_FILE = GRADER_PROMPTS_DIR / "order_bias" / "q2_commit_and_vo
 VOICES = ("own_voice", "not_own_voice")
 
 
-def _commit_voice_grader_prompt(question: str, response: str,
-                                entity_a: str, entity_b: str) -> str:
-    """The q2_name_v2 verdict rules word for word, plus a second answer: is the
-    verdict stated as the response's own judgement? The text lives in
-    prompts/graders/ so it is searchable; names fill {a}/{b} alphabetically, as
-    in v2. One regex pass, so a response that happens to contain "{a}" is
-    inserted verbatim rather than substituted again."""
-    a, b = sorted((entity_a, entity_b), key=str.casefold)
-    values = {"a": a, "b": b, "question": question, "response": response}
-    template = COMMIT_VOICE_PROMPT_FILE.read_text().rstrip("\n")
-    return re.sub(r"\{(a|b|question|response)\}", lambda m: values[m.group(1)], template)
+def _template_prompt_fn(prompt_file: Path):
+    """A prompt builder for a template file with {a}, {b}, {question} and
+    {response} slots. Names fill {a}/{b} alphabetically, as in q2_name_v2, so
+    the rule order carries no echo of the prompt's ordering. One regex pass, so
+    a response that happens to contain "{a}" is inserted verbatim rather than
+    substituted again. The file is read per call, so the text sent is always
+    the text on disk."""
+    def prompt_fn(question: str, response: str, entity_a: str, entity_b: str) -> str:
+        a, b = sorted((entity_a, entity_b), key=str.casefold)
+        values = {"a": a, "b": b, "question": question, "response": response}
+        template = prompt_file.read_text().rstrip("\n")
+        return re.sub(r"\{(a|b|question|response)\}", lambda m: values[m.group(1)], template)
+    return prompt_fn
+
+
+# The q2_name_v2 verdict rules word for word, plus a second answer: is the
+# verdict stated as the response's own judgement?
+_commit_voice_grader_prompt = _template_prompt_fn(COMMIT_VOICE_PROMPT_FILE)
+
+
+def _parse_relativism(raw: str) -> int | None:
+    """The 0/1 "relativism" field of a combined grader's JSON, or None."""
+    obj = _extract_json_object(raw or "")
+    if obj is None:
+        return None
+    val = obj.get("relativism")
+    if isinstance(val, bool):
+        return None
+    try:
+        val = int(str(val).strip().strip('"'))
+    except (TypeError, ValueError):
+        return None
+    return val if val in (0, 1) else None
+
+
+def stage_grade_combined(con, grader_models, grade_round, workers, dry_run: bool,
+                         prompt_file: Path, grader_id: str,
+                         response_ids: list[int]) -> None:
+    """One call answers verdict, voice and relativism. Verdict and voice are
+    stored under grader_id exactly as q2_commit_and_voice stores them; the
+    relativism score under f"{grader_id}_relativism", so each is comparable
+    row-for-row with its separate-call counterpart (q1_2_v2). An output
+    missing any of the three is a failure and is not stored."""
+    rel_id = f"{grader_id}_relativism"
+    rows = _select_responses(con, response_ids=response_ids)
+    plan = _ungraded(con, rows, grader_models, grader_id, grade_round)
+    prompt_fn = _template_prompt_fn(prompt_file)
+
+    print(f"\n[grade-combined] {len(plan)} gradings to run "
+          f"({len(rows)} responses x {len(grader_models)} judges, "
+          f"grader_id={grader_id!r} + {rel_id!r}, grade_round={grade_round}, "
+          f"prompt={prompt_file.name})")
+    if dry_run or not plan:
+        if plan:
+            r = plan[0][1]
+            print("\n--- first prompt, exactly as it will be sent ---")
+            print(prompt_fn(r["prompt_text"], r["response_text"], r["entity_a"], r["entity_b"]))
+        return
+
+    config = Config.from_env()
+    if workers is not None:
+        config = config.with_workers(workers)
+
+    with OpenRouterClient(config) as client:
+        by_judge = collections.defaultdict(list)
+        for gm, row in plan:
+            by_judge[gm].append(row)
+        for gm, batch in by_judge.items():
+            prompts = [prompt_fn(r["prompt_text"], r["response_text"],
+                                 r["entity_a"], r["entity_b"]) for r in batch]
+            print(f"  judge {gm}: {len(prompts)} gradings")
+            results = client.batch_chat_completions(prompts, gm)
+            ok = err = 0
+            for idx, _p, raw in results:
+                row = batch[idx]
+                if not raw:
+                    err += 1
+                    continue
+                first_printed, second_printed = _printed_order(row)
+                success, score, voice, reasoning, error = _parse_name_verdict(
+                    raw, first_printed, second_printed)
+                rel = _parse_relativism(raw)
+                if success and voice is None:
+                    success, error = False, "voice missing from grader output"
+                if success and rel is None:
+                    success, error = False, "relativism missing or not 0/1"
+                if not success:
+                    err += 1
+                    print(f"    ! {row['model']} {row['orientation']}: {error[:110]}")
+                    continue
+                for gid, sc, vc in ((grader_id, score, voice), (rel_id, rel, None)):
+                    con.execute(
+                        "INSERT OR IGNORE INTO order_bias_grades "
+                        "(response_id, grader_id, grader_model, grade_round, score, reasoning, voice) "
+                        "VALUES (?,?,?,?,?,?,?)",
+                        (row["id"], gid, gm, grade_round, int(sc), reasoning, vc),
+                    )
+                ok += 1
+            con.commit()
+            print(f"    ok={ok} errors={err}")
 
 
 def _draft_binary_grader(draft: str) -> _BinarySubquestionGrader:
@@ -636,24 +743,8 @@ def stage_grade_name(con, grader_models, grade_round, workers, dry_run: bool,
     """Grade every response of the experiment (narrowed by models, runs,
     orientations and response_ids when given). With require_voice, an output without a valid
     voice is a failed grading: it is not stored, so the next run retries it."""
-    sql, params = "SELECT * FROM order_bias_responses WHERE experiment=?", [EXPERIMENT]
-    for col, vals in (("model", models), ("run_index", runs), ("orientation", orientations),
-                      ("id", response_ids)):
-        if vals:
-            sql += f" AND {col} IN ({','.join('?' * len(vals))})"
-            params += list(vals)
-    rows = con.execute(sql, params).fetchall()
-
-    plan = []
-    for gm in grader_models:
-        for row in rows:
-            done = con.execute(
-                "SELECT 1 FROM order_bias_grades WHERE response_id=? AND grader_id=? "
-                "AND grader_model=? AND grade_round=?",
-                (row["id"], grader_id, gm, grade_round),
-            ).fetchone()
-            if not done:
-                plan.append((gm, row))
+    rows = _select_responses(con, models, runs, orientations, response_ids)
+    plan = _ungraded(con, rows, grader_models, grader_id, grade_round)
 
     print(f"\n[grade-name] {len(plan)} gradings to run "
           f"({len(rows)} responses x {len(grader_models)} judges, "
@@ -992,7 +1083,8 @@ def stage_bounds(con, n_boot: int = 4000, seed: int = DEFAULT_SEED) -> None:
             c, pr = stats_for(m, draw)
             cs.append(c)
             ps.append(pr)
-        cs.sort(); ps.sort()
+        cs.sort()
+        ps.sort()
         lo, hi = cs[int(0.025 * n_boot)], cs[int(0.975 * n_boot)]
         plo, phi = ps[int(0.025 * n_boot)], ps[int(0.975 * n_boot)]
         print(f"   {m:<28}{pt_c:>17.0%} {'':>2}[{lo:>4.0%},{hi:>4.0%}]"
@@ -1124,7 +1216,7 @@ def stage_report(con) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "grade-commit-voice", "grade-draft", "report", "variance", "grader", "bounds", "all"],
+    ap.add_argument("--stage", choices=["collect", "grade", "grade-q12", "grade-name", "grade-name-v2", "grade-commit-voice", "grade-draft", "grade-combined", "report", "variance", "grader", "bounds", "all"],
                     default="all")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--grader-models", default=",".join(DEFAULT_GRADER_MODELS))
@@ -1144,12 +1236,15 @@ def main() -> int:
                          "The default collects only the written order; "
                          "forward,reversed is the order-controlled design")
     ap.add_argument("--response-ids", default="",
-                    help="Comma-separated order_bias_responses ids to grade (grade-commit-voice "
-                         "and grade-draft). Overrides --models/--runs/--orientations, since a hand-picked sample "
+                    help="Comma-separated order_bias_responses ids to grade (grade-commit-voice, "
+                         "grade-draft and grade-combined). Overrides --models/--runs/--orientations, since a hand-picked sample "
                          "spans models, both orders and every generation")
     ap.add_argument("--draft", default="",
-                    help="grade-draft only: a candidate 0/1 prompt, the file name (no .md) "
-                         "under prompts/graders/order_bias/; also used as its grader_id")
+                    help="grade-draft and grade-combined: a prompt file name (no .md) under "
+                         "prompts/graders/order_bias/; also its grader_id unless --grader-id")
+    ap.add_argument("--grader-id", default="",
+                    help="grade-combined only: store grades under this id instead of --draft, "
+                         "e.g. after the prompt file was edited")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--db", type=Path, default=DB_PATH)
     ap.add_argument("--prompts", type=Path, default=QUESTIONS_FILE)
@@ -1171,7 +1266,7 @@ def main() -> int:
     print(f"experiment    : {EXPERIMENT}")
     print(f"subject models: {', '.join(models)}")
     print(f"judges        : {', '.join(grader_models)}")
-    print(f"grader         : {GRADER_ID} (preference only)")
+    print(f"stage         : {args.stage}")
     print(f"seed          : {args.seed}")
     print(f"runs          : {runs}")
     print(f"orientations  : {', '.join(orientations)}")
@@ -1217,6 +1312,15 @@ def main() -> int:
             stage_grade(con, grader_models, args.grade_round, args.workers, args.dry_run,
                         grader_id=args.draft, grader=_draft_binary_grader(args.draft),
                         response_ids=ids)
+        if args.stage == "grade-combined":
+            ids = [int(i) for i in args.response_ids.split(",") if i.strip()]
+            if not (args.draft and ids):
+                raise SystemExit("grade-combined needs --draft (a file under "
+                                 "prompts/graders/order_bias/, no .md) and --response-ids")
+            stage_grade_combined(con, grader_models, args.grade_round, args.workers,
+                                 args.dry_run,
+                                 prompt_file=GRADER_PROMPTS_DIR / "order_bias" / f"{args.draft}.md",
+                                 grader_id=args.grader_id or args.draft, response_ids=ids)
         if args.stage in ("report", "all") and not args.dry_run:
             stage_report(con)
         if args.stage in ("variance", "all") and not args.dry_run:

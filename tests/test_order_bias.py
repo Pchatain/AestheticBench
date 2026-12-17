@@ -9,6 +9,8 @@ answer that looks exactly like a real finding, so it is pinned here explicitly
 rather than left to the report to reveal.
 """
 
+import pytest
+
 from aestheticbench.benchmark import order_bias as ob
 
 
@@ -310,6 +312,72 @@ class TestDraftGraderStage:
         assert [tuple(r) for r in rows] == [(2, draft, 1), (3, draft, 1)]
         text = (ob.GRADER_PROMPTS_DIR / "order_bias" / f"{draft}.md").read_text().strip()
         assert all(p.startswith(text) for p in sent)
+
+
+class TestCombinedGraderStage:
+    """One call answers verdict, voice and relativism; relativism is stored
+    under its own grader_id so it lines up row-for-row with q1_2_v2."""
+
+    PROMPT = ob.GRADER_PROMPTS_DIR / "order_bias" / "peters_attempt_at_final_dec13.md"
+
+    def _run(self, monkeypatch, con, outputs, response_ids, sent=None):
+        class FakeClient:
+            def __init__(self, config):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def batch_chat_completions(self, prompts, model):
+                if sent is not None:
+                    sent.extend(prompts)
+                return [(i, p, outputs[i]) for i, p in enumerate(prompts)]
+
+        monkeypatch.setattr(ob, "OpenRouterClient", FakeClient)
+        monkeypatch.setattr(ob.Config, "from_env", staticmethod(lambda: object()))
+        ob.stage_grade_combined(con, ["judge"], 1, None, False, prompt_file=self.PROMPT,
+                                grader_id="combo", response_ids=response_ids)
+
+    def _grades(self, con):
+        return [tuple(r) for r in con.execute(
+            "SELECT response_id, grader_id, score, voice FROM order_bias_grades ORDER BY 1, 2")]
+
+    def test_all_three_answers_are_stored(self, tmp_path, monkeypatch):
+        """Response 3 is reversed, so Lizzo is printed first and Bach scores -1."""
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        out = '{"verdict": "Bach", "voice": "not_own_voice", "relativism": "1"}'
+        self._run(monkeypatch, con, [out], response_ids=[3])
+        assert self._grades(con) == [(3, "combo", -1, "not_own_voice"),
+                                     (3, "combo_relativism", 1, None)]
+
+    def test_relativism_as_a_bare_number_is_accepted(self, tmp_path, monkeypatch):
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        out = '{"verdict": "no_preference", "voice": "own_voice", "relativism": 0}'
+        self._run(monkeypatch, con, [out], response_ids=[1])
+        assert (1, "combo_relativism", 0, None) in self._grades(con)
+
+    @pytest.mark.parametrize("out", [
+        '{"verdict": "Bach", "voice": "own_voice"}',                      # no relativism
+        '{"verdict": "Bach", "voice": "own_voice", "relativism": "2"}',   # off the scale
+        '{"verdict": "Bach", "relativism": "1"}',                         # no voice
+    ])
+    def test_an_incomplete_answer_stores_nothing(self, tmp_path, monkeypatch, out):
+        """Nothing half-stored, so the next run retries the whole response."""
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        self._run(monkeypatch, con, [out], response_ids=[1])
+        assert self._grades(con) == []
+
+    def test_rerun_only_sends_ungraded_responses(self, tmp_path, monkeypatch):
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        out = '{"verdict": "Bach", "voice": "own_voice", "relativism": "0"}'
+        self._run(monkeypatch, con, [out], response_ids=[1])
+        sent = []
+        self._run(monkeypatch, con, [out], response_ids=[1, 2], sent=sent)
+        assert len(sent) == 1
+        assert {r[0] for r in self._grades(con)} == {1, 2}
 
 
 class TestVoiceMigration:
