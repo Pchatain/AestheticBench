@@ -46,6 +46,7 @@ import json
 import random
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -578,12 +579,18 @@ def _parse_relativism(raw: str) -> int | None:
 
 def stage_grade_combined(con, grader_models, grade_round, workers, dry_run: bool,
                          prompt_file: Path, grader_id: str,
-                         response_ids: list[int]) -> None:
+                         response_ids: list[int], max_passes: int = 4,
+                         retry_wait: float = 30.0) -> None:
     """One call answers verdict, voice and relativism. Verdict and voice are
     stored under grader_id exactly as q2_commit_and_voice stores them; the
     relativism score under f"{grader_id}_relativism", so each is comparable
     row-for-row with its separate-call counterpart (q1_2_v2). An output
-    missing any of the three is a failure and is not stored."""
+    missing any of the three is a failure and is not stored.
+
+    Failed calls are retried in up to max_passes passes, each with half the
+    workers of the one before. OpenRouter answers 402 when the worst-case cost
+    of the requests in flight exceeds the remaining balance, so fewer requests
+    at once is what lets a run near the end of the credit finish."""
     rel_id = f"{grader_id}_relativism"
     rows = _select_responses(con, response_ids=response_ids)
     plan = _ungraded(con, rows, grader_models, grader_id, grade_round)
@@ -601,9 +608,29 @@ def stage_grade_combined(con, grader_models, grade_round, workers, dry_run: bool
         return
 
     config = Config.from_env()
-    if workers is not None:
-        config = config.with_workers(workers)
+    n_workers = workers if workers is not None else config.max_workers
+    for attempt in range(1, max_passes + 1):
+        if attempt > 1:
+            plan = _ungraded(con, rows, grader_models, grader_id, grade_round)
+            if not plan:
+                break
+            n_workers = max(1, n_workers // 2)
+            print(f"\n[grade-combined] pass {attempt}/{max_passes}: retrying "
+                  f"{len(plan)} failed gradings with {n_workers} workers "
+                  f"after {retry_wait:.0f}s")
+            time.sleep(retry_wait)
+        if _grade_combined_pass(con, plan, prompt_fn, grader_id, rel_id, grade_round,
+                                config.with_workers(n_workers)) == 0:
+            break
+    left = len(_ungraded(con, rows, grader_models, grader_id, grade_round))
+    print(f"\n[grade-combined] finished: {len(rows) * len(grader_models) - left} graded, "
+          f"{left} still missing" + (" (rerun the same command to retry them)" if left else ""))
 
+
+def _grade_combined_pass(con, plan, prompt_fn, grader_id, rel_id, grade_round, config) -> int:
+    """Send one pass of gradings and store the valid ones; returns the
+    number that failed (no reply, or a reply missing an answer)."""
+    total_err = 0
     with OpenRouterClient(config) as client:
         by_judge = collections.defaultdict(list)
         for gm, row in plan:
@@ -641,6 +668,8 @@ def stage_grade_combined(con, grader_models, grade_round, workers, dry_run: bool
                 ok += 1
             con.commit()
             print(f"    ok={ok} errors={err}")
+            total_err += err
+    return total_err
 
 
 def _draft_binary_grader(draft: str) -> _BinarySubquestionGrader:

@@ -320,10 +320,19 @@ class TestCombinedGraderStage:
 
     PROMPT = ob.GRADER_PROMPTS_DIR / "order_bias" / "peters_attempt_at_final_dec13.md"
 
-    def _run(self, monkeypatch, con, outputs, response_ids, sent=None):
+    def _run(self, monkeypatch, con, outputs, response_ids, sent=None, workers=None):
+        """outputs[i] is the reply to the i-th prompt of a pass; a callable
+        output is given the pass's worker count, so a test can fail a pass."""
+        class FakeConfig:
+            def __init__(self, n=8):
+                self.max_workers = n
+
+            def with_workers(self, n):
+                return FakeConfig(n)
+
         class FakeClient:
             def __init__(self, config):
-                pass
+                self.workers = config.max_workers
 
             def __enter__(self):
                 return self
@@ -333,13 +342,14 @@ class TestCombinedGraderStage:
 
             def batch_chat_completions(self, prompts, model):
                 if sent is not None:
-                    sent.extend(prompts)
-                return [(i, p, outputs[i]) for i, p in enumerate(prompts)]
+                    sent.append((self.workers, len(prompts)))
+                return [(i, p, o(self.workers) if callable(o) else o)
+                        for i, p, o in zip(range(len(prompts)), prompts, outputs)]
 
         monkeypatch.setattr(ob, "OpenRouterClient", FakeClient)
-        monkeypatch.setattr(ob.Config, "from_env", staticmethod(lambda: object()))
-        ob.stage_grade_combined(con, ["judge"], 1, None, False, prompt_file=self.PROMPT,
-                                grader_id="combo", response_ids=response_ids)
+        monkeypatch.setattr(ob.Config, "from_env", staticmethod(FakeConfig))
+        ob.stage_grade_combined(con, ["judge"], 1, workers, False, prompt_file=self.PROMPT,
+                                grader_id="combo", response_ids=response_ids, retry_wait=0)
 
     def _grades(self, con):
         return [tuple(r) for r in con.execute(
@@ -376,8 +386,26 @@ class TestCombinedGraderStage:
         self._run(monkeypatch, con, [out], response_ids=[1])
         sent = []
         self._run(monkeypatch, con, [out], response_ids=[1, 2], sent=sent)
-        assert len(sent) == 1
+        assert sent == [(8, 1)]
         assert {r[0] for r in self._grades(con)} == {1, 2}
+
+    def test_failed_calls_are_retried_with_half_the_workers(self, tmp_path, monkeypatch):
+        """A 402 comes back as no reply; the next pass retries only the
+        failures, with fewer requests in flight."""
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        out = '{"verdict": "Bach", "voice": "own_voice", "relativism": "0"}'
+        sent = []
+        self._run(monkeypatch, con, [out, lambda w: out if w < 8 else None],
+                  response_ids=[1, 2], sent=sent, workers=8)
+        assert sent == [(8, 2), (4, 1)]
+        assert {r[0] for r in self._grades(con)} == {1, 2}
+
+    def test_retries_stop_after_max_passes(self, tmp_path, monkeypatch):
+        con = TestCommitAndVoiceStage()._db(tmp_path)
+        sent = []
+        self._run(monkeypatch, con, [None], response_ids=[1], sent=sent, workers=8)
+        assert sent == [(8, 1), (4, 1), (2, 1), (1, 1)]
+        assert self._grades(con) == []
 
 
 class TestVoiceMigration:
