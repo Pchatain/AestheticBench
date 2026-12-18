@@ -54,3 +54,6 @@ results/
 
 # local database backups and baselines
 backups/
+
+# rendered figures (rebuild with: uv run python figures/make_all.py)
+figures/out/
