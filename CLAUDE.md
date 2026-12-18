@@ -6,21 +6,26 @@ always use uv instead of python or pip.
 `load_dotenv`, so any command that hits OpenRouter must load it via uv's `--env-file` flag:
 
 ```
-uv run --env-file .env.local aestheticbench db grade ...
+uv run --env-file .env.local aestheticbench judge ...
 ```
 
-Without `--env-file` the command fails at `Config.from_env()`
-(`src/aestheticbench/benchmark/config.py:34`) with "OPENROUTER_API_KEY not found".
+Without `--env-file` the command stops at `Config.from_env()`
+(`src/aestheticbench/openrouter.py`) with "OPENROUTER_API_KEY not found".
 
 The tests need no environment: `make test` (`uv run python -m pytest tests -q`).
+Tests in `tests/test_real_data.py` and `tests/test_figures.py` also check the
+real database when it is present.
 
 ## Layout
 
-One package, `src/aestheticbench/`: `benchmark/` (client, run, grading, rubric,
-prompts, agreement), `labelling/` (TUI), `store/` (SQLite), `api/` (FastAPI),
-`cli/`. Prompt text is data under `prompts/graders/`; `paths.py` owns every
-filesystem anchor — never compute a path from `__file__` elsewhere. Frontend is
-`web/`, tests are `tests/`.
+The README's table maps each blog section to its file. In short: one package,
+`src/aestheticbench/`, with one module per step (`ask`, `judge`, `buckets`,
+`error_bars`, `agreement`, `db`, `openrouter`, `cli`) and the labelling apps in
+`annotate/`. Questions and models are data under `data/`; the judge prompt is
+`prompts/judge.md`. Figures are scripts under `figures/`. `paths.py` owns every
+filesystem anchor; never compute a path from `__file__` elsewhere (the figure
+scripts only use it to find `logos/` and `out/`). Frontend is `web/`, tests are
+`tests/`.
 
 ## Git Commits
 

@@ -8,8 +8,9 @@ confirms it. Once a term is in this file, use it consistently everywhere
 
 **grader** — A model that reads a (question, response) pair and outputs a
 score. Graders don't answer benchmark questions; they judge answers written by
-other models. Each grader has its own prompt file under `prompts/graders/`.
-*Confirmed 2026-09-02.*
+other models. The grader the blog uses (called "the judge" in the blog and
+the code) has its prompt in `prompts/judge.md`; earlier graders' prompts are in
+git history. *Confirmed 2026-09-02; file location updated 2026-12-17.*
 
 **model response** — The text a model writes when asked one of the benchmark's
 questions. Model responses are what graders score. Matches the `responses`
