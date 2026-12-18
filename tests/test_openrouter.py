@@ -1,11 +1,16 @@
-"""Unit tests for client retry logic."""
+"""Retries and progress reporting in the OpenRouter client."""
+
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from unittest.mock import MagicMock, patch
 
-from aestheticbench.benchmark.client import OpenRouterClient
-from aestheticbench.benchmark.config import Config
+from aestheticbench.openrouter import (
+    BatchStats,
+    Config,
+    OpenRouterClient,
+    ProgressReport,
+)
 
 
 @pytest.fixture
@@ -22,9 +27,8 @@ def config():
 @pytest.fixture
 def client(config):
     """Create a test client."""
-    client = OpenRouterClient(config)
-    yield client
-    client.close()
+    with OpenRouterClient(config) as client:
+        yield client
 
 
 class TestChatCompletionRetry:
@@ -156,7 +160,6 @@ class TestProgressReport:
     """A background run's log must say how far along it is, with an ETA."""
 
     def _report(self, total, times):
-        from aestheticbench.benchmark.client import BatchStats, ProgressReport
         clock = iter(times).__next__
         lines = []
         return ProgressReport("m", total, every=30, clock=clock, out=lines.append), BatchStats(), lines

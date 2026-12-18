@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-aestheticbench = "aestheticbench.cli.main:main"
+aestheticbench = "aestheticbench.cli:main"
 
 [build-system]
 requires = ["hatchling"]
