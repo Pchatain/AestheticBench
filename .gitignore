@@ -51,3 +51,6 @@ results/
 
 # database snapshots taken before risky migrations
 *.db.bak*
+
+# local database backups and baselines
+backups/
