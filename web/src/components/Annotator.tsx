@@ -28,6 +28,11 @@ function toDigit(r: LabelResponse, field: Field, value: string | number | null):
   return hit ? hit[0] : ''
 }
 
+// Choices in the order 1, 2, 0 (object keys that look like numbers would otherwise sort 0 first).
+function orderedChoices(r: LabelResponse, field: Field): [string, string | number][] {
+  return Object.entries(r.choices[field]).sort(([a], [b]) => (a === '0' ? 1 : b === '0' ? -1 : a.localeCompare(b)))
+}
+
 type Digits = Record<Field, string>
 
 function digitsOf(r: LabelResponse, who: 'human' | 'llm'): Digits {
@@ -101,7 +106,7 @@ function LabelModal({ response, onSave, onClose }: ModalProps) {
               <h4 className="font-medium text-gray-800 mb-1">{FIELD_INFO[field].name}</h4>
               <p className="text-xs text-gray-600 mb-3">{FIELD_INFO[field].help}</p>
               <div className="flex flex-wrap gap-4 items-center">
-                {Object.entries(response.choices[field]).map(([digit, value]) => (
+                {orderedChoices(response, field).map(([digit, value]) => (
                   <label key={digit} className="flex items-center gap-1">
                     <input
                       type="radio"
