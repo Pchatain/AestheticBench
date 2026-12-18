@@ -120,7 +120,7 @@ def main() -> None:
 
     sub.add_parser("scores", help="print each model's score").set_defaults(fn=cmd_scores)
     p = sub.add_parser("agreement", help="judge vs hand labels")
-    p.add_argument("--labeller", default="peter")
+    p.add_argument("--labeller", default="peter", help="whose hand labels (the imported ones are 'peter')")
     p.set_defaults(fn=cmd_agreement)
     sub.add_parser("annotate", help="terminal labelling app").set_defaults(fn=cmd_annotate)
 

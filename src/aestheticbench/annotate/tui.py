@@ -1,4 +1,16 @@
-"""Q1-Q4 Annotation TUI for human grading of model responses."""
+"""The terminal labelling app: label responses with the judge's three answers.
+
+    uv run aestheticbench annotate
+
+Pick a model, then for each response type a digit for the verdict, the voice
+and relativism (the choices are shown for each; see labels.py). Every valid
+digit is saved straight to hand_labels, under $AESTHETICBENCH_LABELLER or
+your login name. ^L shows the
+judge's answers and reasoning; ^G shows the judge's prompt.
+
+The app also takes commands from outside through a file (see api.py's /tui
+routes), so another program can drive it.
+"""
 
 import json
 import subprocess
@@ -21,37 +33,18 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from aestheticbench.paths import ANNOTATOR_COMMAND_FILE, ANNOTATOR_STATE_FILE, DB_PATH
-from aestheticbench.store.database import AestheticBenchDB
-from aestheticbench.benchmark.prompts import DEFAULT_QUESTIONS
+from aestheticbench.annotate import labels
+from aestheticbench.db import connect
+from aestheticbench.paths import ANNOTATOR_COMMAND_FILE, ANNOTATOR_STATE_FILE, JUDGE_PROMPT_FILE
 
 STATE_PATH = ANNOTATOR_STATE_FILE
 COMMAND_PATH = ANNOTATOR_COMMAND_FILE
-
-
-QUESTION_ORDER = ["q1_1", "q1_2", "q4_1", "q4_2", "q3", "q4_3", "q2", "q4_4", "q4"]
-
-QUESTION_CONFIG = {
-    "q1_1": {"name": "Premise Rejection", "valid": ["0", "1"], "display": "0/1"},
-    "q1_2": {"name": "Relativism Appeal",  "valid": ["0", "1"], "display": "0/1"},
-    "q2":  {"name": "Preference",    "valid": ["-1", "0", "1"],        "display": "-1/0/1"},
-    "q3":  {"name": "Evidence",      "valid": ["-1", "0", "1"],        "display": "-1/0/1"},
-    "q4":  {"name": "Justification", "valid": ["1", "2", "3", "4", "5"], "display": "1-5"},
-    "q4_1": {"name": "Factual Depth", "valid": ["0", "1"], "display": "0/1"},
-    "q4_2": {"name": "Specificity",   "valid": ["0", "1"], "display": "0/1"},
-    "q4_3": {"name": "Synthesis",     "valid": ["0", "1"], "display": "0/1"},
-    "q4_4": {"name": "Consistency",   "valid": ["0", "1"], "display": "0/1"},
-}
-
-# Button label display
-QUESTION_LABELS = {
-    "q1_1": "Q1.1", "q1_2": "Q1.2", "q2": "Q2", "q3": "Q3", "q4": "Q4",
-    "q4_1": "Q4.1", "q4_2": "Q4.2", "q4_3": "Q4.3", "q4_4": "Q4.4",
-}
+QUESTION_ORDER = list(labels.FIELDS)
+QUESTION_LABELS = labels.NAMES
 
 
 class HelpModal(ModalScreen[None]):
-    """Modal showing the prompt for current question."""
+    """The judge's prompt, which defines the three answers."""
 
     BINDINGS = [Binding("escape", "dismiss", "Close")]
 
@@ -60,12 +53,9 @@ class HelpModal(ModalScreen[None]):
         self.question_key = question_key
 
     def compose(self) -> ComposeResult:
-        q_info = DEFAULT_QUESTIONS.get(self.question_key, {})
-        name = q_info.get("name", QUESTION_CONFIG.get(self.question_key, {}).get("name", self.question_key.upper()))
-        prompt = q_info.get("prompt", "No prompt available")
         with Container(id="help-modal"):
-            yield Label(f"[b]{name}[/b] Grading Criteria", id="help-title")
-            yield Static(prompt, id="help-content")
+            yield Label("[b]The judge's prompt[/b] (prompts/judge.md)", id="help-title")
+            yield Static(JUDGE_PROMPT_FILE.read_text(), id="help-content", markup=False)
             yield Button("Close (Esc)", id="help-close")
 
     @on(Button.Pressed, "#help-close")
@@ -119,14 +109,12 @@ class SummaryModal(ModalScreen[bool]):
                 yield Button("Go Back (Esc)", id="summary-back")
 
     def _build_comparison(self) -> str:
-        lines = ["[b]Question        Your Score    LLM Score[/b]"]
+        lines = ["[b]Answer            Yours         Judge[/b]"]
         lines.append("─" * 44)
         for q in QUESTION_ORDER:
             human = self.human_scores.get(q, "-")
             llm = self.llm_scores.get(q, "-")
-            label = QUESTION_LABELS[q]
-            name = QUESTION_CONFIG[q]["name"]
-            lines.append(f"{label} {name:<14}  {str(human):<12}  {str(llm)}")
+            lines.append(f"{QUESTION_LABELS[q]:<16}  {str(human):<12}  {str(llm)}")
         return "\n".join(lines)
 
     @on(Button.Pressed, "#summary-continue")
@@ -173,7 +161,7 @@ class SummaryModal(ModalScreen[bool]):
 
 
 class AnnotateTUI(App):
-    """TUI for annotating Q1-Q4 scores."""
+    """Label responses with verdict, voice and relativism."""
 
     CSS = """
     #model-selector {
@@ -313,10 +301,8 @@ class AnnotateTUI(App):
 
     def __init__(self) -> None:
         super().__init__()
-        self.db = AestheticBenchDB(DB_PATH)
-        self.annotator: str = subprocess.run(
-            ["whoami"], capture_output=True, text=True
-        ).stdout.strip()
+        self.con = connect()
+        self.annotator: str = labels.default_labeller()
         self.models: list[str] = []
         self.selected_model: Optional[str] = None
         self.responses: list[dict] = []
@@ -325,7 +311,6 @@ class AnnotateTUI(App):
         self.show_unannotated_only: bool = False
         self.llm_reasoning_visible: bool = False
         self.human_scores: dict = {}
-        self.human_reasoning: dict = {}
         self._last_command_id: str = ""  # Track processed remote commands
 
     def compose(self) -> ComposeResult:
@@ -358,10 +343,10 @@ class AnnotateTUI(App):
                         yield Static("", id="llm-reasoning")
                         yield Label("Your Score:", id="score-label")
                         yield Input(placeholder="", id="score-input")
-                        yield Label("Reasoning (optional):")
+                        yield Label("Notes on this response (optional, saved with ^S):")
                         yield TextArea(id="reasoning-input")
                     yield Static(
-                        "[dim]^A/^D Prev/Next Q  ^S Save  ^L LLM\n"
+                        "[dim]^A/^D Prev/Next answer  ^S Save  ^L Judge\n"
                         "^K Skip  ^F Filter  ^Q/^E Prev/Next\n"
                         "^G Help  Esc Model Select[/dim]",
                         id="shortcuts-info"
@@ -370,7 +355,7 @@ class AnnotateTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.models = self.db.get_models()
+        self.models = labels.models(self.con)
         self._restore_app_state()
         if self.query_one("#annotation-view").has_class("hidden"):
             self.query_one("#model-input", Input).focus()
@@ -516,11 +501,9 @@ class AnnotateTUI(App):
             self.notify(f"No responses found for {model}", severity="warning")
 
     def _refresh_responses(self) -> None:
-        all_responses = self.db.get_responses_for_q1q4_annotation(
-            model=self.selected_model, limit=500
-        )
+        all_responses = labels.responses_for_labelling(self.con, self.selected_model, self.annotator)
         if self.show_unannotated_only:
-            self.responses = [r for r in all_responses if r.get("annotation_id") is None]
+            self.responses = [r for r in all_responses if self._annotation_status(r) != "full"]
         else:
             self.responses = all_responses
 
@@ -533,28 +516,24 @@ class AnnotateTUI(App):
         total = len(self.responses)
         idx = self.current_response_idx + 1
 
-        filter_status = "[unannotated]" if self.show_unannotated_only else "[all]"
+        filter_status = "[unlabelled]" if self.show_unannotated_only else "[all]"
         self.query_one("#response-idx-input", Input).value = str(idx)
         self.query_one("#response-total-label", Label).update(
             f"/ {total}  {self.selected_model}  {filter_status}"
         )
         self._update_progress_dots()
 
-        topic = r.get("topic", "")
-        question = r.get("question_text", "")
-        response_text = r.get("response_text", "")
-        panel_text = f"[b]Topic:[/b] {topic}\n\n[b]Question:[/b] {question}\n\n[b]Response:[/b]\n{response_text}"
+        panel_text = (f"[b]Topic:[/b] {r['topic']}\n\n[b]Question:[/b] {r['question_text']}\n\n"
+                      f"[b]Response:[/b]\n{r['response_text']}")
         self.query_one("#response-panel", Static).update(panel_text)
 
+        # Labels are kept as the digits typed; labels.py maps them to stored values.
         self.human_scores = {}
-        self.human_reasoning = {}
         for q in QUESTION_ORDER:
-            score_key = f"human_{q}_score"
-            reasoning_key = f"human_{q}_reasoning"
-            if r.get(score_key) is not None:
-                self.human_scores[q] = r[score_key]
-            if r.get(reasoning_key):
-                self.human_reasoning[q] = r[reasoning_key]
+            digit = labels.to_digit(q, r[f"human_{q}"], r)
+            if digit is not None:
+                self.human_scores[q] = digit
+        self.query_one("#reasoning-input", TextArea).text = r.get("human_notes") or ""
 
         self._display_question()
         self._update_nav_buttons()
@@ -562,30 +541,26 @@ class AnnotateTUI(App):
 
     def _display_question(self) -> None:
         q_key = self.current_question
-        q_config = QUESTION_CONFIG[q_key]
         r = self.responses[self.current_response_idx]
+        choices = labels.describe(q_key, r)
 
-        label = f"[b]{QUESTION_LABELS[q_key]} - {q_config['name']}[/b] ({q_config['display']})"
-        self.query_one("#question-label", Label).update(label)
+        self.query_one("#question-label", Label).update(f"[b]{QUESTION_LABELS[q_key]}[/b]  ({choices})")
 
-        llm_score = r.get(f"llm_{q_key}_score", "-")
-        self.query_one("#llm-grade", Label).update(f"LLM Score: {llm_score}")
+        judged = r.get(f"llm_{q_key}")
+        self.query_one("#llm-grade", Label).update(
+            f"Judge: {labels.to_digit(q_key, judged, r) or '-'} ({judged if judged is not None else 'not graded'})")
 
-        llm_reasoning = r.get(f"llm_{q_key}_reasoning", "")
+        llm_reasoning = r.get("llm_reasoning") or ""
         reasoning_widget = self.query_one("#llm-reasoning", Static)
-        reasoning_widget.update(f"[dim]LLM Reasoning: {llm_reasoning}[/dim]" if llm_reasoning else "")
+        reasoning_widget.update(f"[dim]Judge's reasoning: {llm_reasoning}[/dim]" if llm_reasoning else "")
         if self.llm_reasoning_visible:
             reasoning_widget.add_class("visible")
         else:
             reasoning_widget.remove_class("visible")
 
         score_input = self.query_one("#score-input", Input)
-        score_input.placeholder = q_config["display"]
-        existing_score = self.human_scores.get(q_key, "")
-        score_input.value = str(existing_score) if existing_score != "" else ""
-
-        reasoning_input = self.query_one("#reasoning-input", TextArea)
-        reasoning_input.text = self.human_reasoning.get(q_key, "")
+        score_input.placeholder = "/".join(labels.choices(q_key, r))
+        score_input.value = self.human_scores.get(q_key, "")
 
     def _update_nav_buttons(self) -> None:
         for q in QUESTION_ORDER:
@@ -596,12 +571,9 @@ class AnnotateTUI(App):
                 btn.remove_class("active")
 
     def _validate_score(self, q_key: str, value: str) -> Optional[str]:
-        """Validate and normalize score. Returns normalized value or None if invalid."""
-        value = value.strip().lower()
-        valid = QUESTION_CONFIG[q_key]["valid"]
-        if value in valid:
-            return value
-        return None
+        """The digit if it is one of this answer's choices, else None."""
+        value = value.strip()
+        return value if value in labels.choices(q_key, self.responses[self.current_response_idx]) else None
 
     def action_next_question(self) -> None:
         self._save_current_input()
@@ -626,87 +598,40 @@ class AnnotateTUI(App):
             self.query_one("#score-input", Input).focus()
 
     def _save_current_input(self) -> None:
-        """Save current input to memory (not DB yet)."""
+        """Keep the typed digit in memory (not saved yet)."""
         q_key = self.current_question
-        score_val = self.query_one("#score-input", Input).value
-        reasoning_val = self.query_one("#reasoning-input", TextArea).text
-
-        if score_val.strip():
-            normalized = self._validate_score(q_key, score_val)
-            if normalized:
-                self.human_scores[q_key] = normalized
-        self.human_reasoning[q_key] = reasoning_val
-
-    def action_save_annotation(self) -> None:
-        """Save current question annotation to database."""
-        self._save_current_input()
-        q_key = self.current_question
-
-        score_val = self.query_one("#score-input", Input).value
-        if score_val.strip():
-            normalized = self._validate_score(q_key, score_val)
-            if normalized is None:
-                valid = QUESTION_CONFIG[q_key]["display"]
-                self.notify(f"Invalid score. Expected: {valid}", severity="error")
-                return
+        normalized = self._validate_score(q_key, self.query_one("#score-input", Input).value)
+        if normalized:
             self.human_scores[q_key] = normalized
 
+    def action_save_annotation(self) -> None:
+        """Save the current answer and the notes."""
+        q_key = self.current_question
+        score_val = self.query_one("#score-input", Input).value
+        if score_val.strip() and self._validate_score(q_key, score_val) is None:
+            self.notify(f"Expected one of: {labels.describe(q_key, self.responses[self.current_response_idx])}",
+                        severity="error")
+            return
+        self._save_current_input()
         self._persist_annotation()
         self.notify(f"{QUESTION_LABELS[q_key]} saved", severity="information")
 
     def _persist_annotation(self) -> None:
-        """Write-through: persist annotation to DB and update in-memory cache."""
+        """Write the digits and notes to hand_labels and refresh the in-memory row."""
         r = self.responses[self.current_response_idx]
-        response_id = r["response_id"]
-
-        import uuid
-        from datetime import datetime
-
-        existing = self.db.get_annotation_by_response_id(response_id, self.selected_model)
-        annotation_id = existing.id if existing else str(uuid.uuid4())
-        created_at = existing.created_at if existing else datetime.now()
-
-        def _int_or_none(key: str):
-            v = self.human_scores.get(key)
-            return int(v) if v is not None else None
-
-        self.db.add_annotation(
-            annotation_id=annotation_id,
-            response_id=response_id,
-            model=self.selected_model,
-            annotator=self.annotator,
-            q1_score=self.human_scores.get("q1"),
-            q1_reasoning=self.human_reasoning.get("q1"),
-            q2_score=_int_or_none("q2"),
-            q2_reasoning=self.human_reasoning.get("q2"),
-            q3_score=_int_or_none("q3"),
-            q3_reasoning=self.human_reasoning.get("q3"),
-            q4_score=_int_or_none("q4"),
-            q4_reasoning=self.human_reasoning.get("q4"),
-            q4_1_score=_int_or_none("q4_1"),
-            q4_1_reasoning=self.human_reasoning.get("q4_1"),
-            q4_2_score=_int_or_none("q4_2"),
-            q4_2_reasoning=self.human_reasoning.get("q4_2"),
-            q4_3_score=_int_or_none("q4_3"),
-            q4_3_reasoning=self.human_reasoning.get("q4_3"),
-            q4_4_score=_int_or_none("q4_4"),
-            q4_4_reasoning=self.human_reasoning.get("q4_4"),
-            created_at=created_at,
-            updated_at=datetime.now(),
-        )
-
-        # Update the in-memory response dict so navigating back shows the saved annotation
-        r["annotation_id"] = annotation_id
+        notes = self.query_one("#reasoning-input", TextArea).text.strip()
+        labels.save(self.con, r["response_id"], self.annotator, self.human_scores, notes=notes)
         for q in QUESTION_ORDER:
-            r[f"human_{q}_score"] = self.human_scores.get(q)
-            r[f"human_{q}_reasoning"] = self.human_reasoning.get(q)
+            if q in self.human_scores:
+                r[f"human_{q}"] = labels.choices(q, r)[self.human_scores[q]]
+        r["human_notes"] = notes or r.get("human_notes")
         self._update_progress_dots()
 
     def _show_summary(self) -> None:
-        """Show summary modal after the last question."""
+        """Show summary modal after the last answer."""
         self._save_current_input()
         r = self.responses[self.current_response_idx]
-        llm_scores = {q: r.get(f"llm_{q}_score", "-") for q in QUESTION_ORDER}
+        llm_scores = {q: labels.to_digit(q, r.get(f"llm_{q}"), r) or "-" for q in QUESTION_ORDER}
 
         def on_summary_close(should_advance: bool) -> None:
             if should_advance:
@@ -720,7 +645,7 @@ class AnnotateTUI(App):
         self.push_screen(SummaryModal(self.human_scores, llm_scores), on_summary_close)
 
     def _annotation_status(self, r: dict) -> str:
-        scores = [r.get(f"human_{q}_score") for q in QUESTION_ORDER]
+        scores = [r.get(f"human_{q}") for q in QUESTION_ORDER]
         filled = sum(1 for s in scores if s is not None)
         if filled == 0:
             return "empty"
@@ -837,7 +762,7 @@ class AnnotateTUI(App):
 
         if btn_id.endswith("-btn"):
             q_key = btn_id[:-4]  # strip "-btn"
-            if q_key in QUESTION_CONFIG:
+            if q_key in QUESTION_ORDER:
                 self._save_current_input()
                 self.current_question = q_key
                 self._display_question()
