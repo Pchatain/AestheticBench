@@ -4,10 +4,12 @@ into the folder given.
     uv run python figures/make_all.py [out_dir]
 
 Blog section -> script:
-  Results                results_breakdown.py, fully_commits.py
-  What do they prefer?   specific_preferences.py
+  Results                fully_commits.py, results_breakdown.py (top models;
+                         results_breakdown_all: every model)
+  What do they prefer?   specific_preferences.py (top models)
+  Progress by company    results_breakdown.py (results_breakdown_<company>)
   Costs                  cost.py
-  Scaling trends         scaling_trends.py
+  Scaling trends         scaling_trends.py (lineages: appendix)
 """
 
 import sys

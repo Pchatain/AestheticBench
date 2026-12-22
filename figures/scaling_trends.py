@@ -4,9 +4,9 @@
 
 Two figures:
   scaling_trends_release_date  every model, score against release date
-  scaling_trends_lineages      one panel per company with more than one model,
-                               its models in release order (Anthropic grouped
-                               by line: opus, sonnet, fable), with error bars
+  scaling_trends_lineages      (appendix) one panel per company with more than
+                               one model, its models in release order (Anthropic
+                               grouped by line: opus, sonnet, fable), with error bars
 
 Release dates are OpenRouter listing dates (data/models.tsv); labs don't
 publish training dates.
@@ -18,7 +18,7 @@ from collections import defaultdict
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from scatter import FOOT, scatter
-from style import (COLOR, FONT, GRADED_BY, GRID, INK_2, MUTED, PROVIDER, SURFACE, answers, logo_uri, models,
+from style import (COLOR, FONT, GRADED_BY, GRID, INK_2, MUTED, PROVIDER, SURFACE, answers, company, logo_uri, models,
                    save, short)
 
 from aestheticbench.buckets import FULLY_COMMITS, question_scores
@@ -46,7 +46,7 @@ def panel_name(m: str) -> str:
 def lineages(scores, released) -> go.Figure:
     by_company: dict[str, list[str]] = defaultdict(list)
     for m in scores:
-        by_company[m.split("/", 1)[0]].append(m)
+        by_company[company(m)].append(m)
     panels = sorted((c for c, ms in by_company.items() if len(ms) > 1), key=lambda c: (-len(by_company[c]), c))
     xpos: dict[str, float] = {}
     for c in panels:
@@ -60,12 +60,19 @@ def lineages(scores, released) -> go.Figure:
                 x += 1 + (LINE_GAP if line(m) != line(prev) else 0)
             xpos[m], prev = x, m
 
+    # The company with the most models gets a double-width panel so its labels fit.
     cols = 4
-    fig = make_subplots(rows=-(-len(panels) // cols), cols=cols, shared_yaxes=True, horizontal_spacing=0.035,
-                        vertical_spacing=0.26, subplot_titles=[PROVIDER[c] for c in panels])
+    cells = [(1, 1)] + [(1 + k // cols, 1 + k % cols) for k in range(2, len(panels) + 1)]
+    n_rows = cells[-1][0]
+    specs = [[None] * cols for _ in range(n_rows)]
+    for r, col in cells:
+        specs[r - 1][col - 1] = {}
+    specs[0][0] = {"colspan": 2}
+    fig = make_subplots(rows=n_rows, cols=cols, specs=specs, shared_yaxes=True, horizontal_spacing=0.035,
+                        vertical_spacing=0.52 / n_rows, subplot_titles=[PROVIDER[c] for c in panels])
     color = COLOR[FULLY_COMMITS]
     for i, c in enumerate(panels):
-        r, col = i // cols + 1, i % cols + 1
+        r, col = cells[i]
         ms = by_company[c]
         fig.add_scatter(
             x=[xpos[m] for m in ms], y=[scores[m][0] for m in ms], mode="markers", row=r, col=col,
@@ -94,7 +101,7 @@ def lineages(scores, released) -> go.Figure:
                    f"<br><sup style='color:{MUTED}'>Fully commits by release date (Anthropic grouped by line) "
                    f"· 95% CI · {GRADED_BY}</sup>", x=0, xanchor="left", font=dict(size=20)),
         font=FONT, paper_bgcolor=SURFACE, plot_bgcolor=SURFACE,
-        width=1500, height=960, margin=dict(l=70, r=20, t=120, b=40))
+        width=1500, height=160 + 400 * n_rows, margin=dict(l=70, r=20, t=120, b=40))
     return fig
 
 

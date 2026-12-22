@@ -1,5 +1,5 @@
-"""What do they prefer? One row per question, pooled over all models and both
-question orders.
+"""What do they prefer? One row per question, pooled over each company's top
+model (marked in data/models.tsv) and both question orders.
 
     uv run python figures/specific_preferences.py
 
@@ -13,7 +13,7 @@ first, which is one of the two prompts the models were actually sent.
 from collections import Counter, defaultdict
 
 import plotly.graph_objects as go
-from style import GRID, INK, INK_2, MUTED, SURFACE, answers, layout, save
+from style import GRID, INK, INK_2, MUTED, SURFACE, answers, layout, save, top_models
 
 from aestheticbench.ask import load_questions
 from aestheticbench.db import NO_PREFERENCE
@@ -42,7 +42,8 @@ def trunc(s: str, n: int = 58) -> str:
 
 
 def figures(rows=None) -> dict[str, go.Figure]:
-    rows = rows or answers()
+    top = top_models()
+    rows = [r for r in rows or answers() if r["model"] in top]
     prefs = preference_rows(rows)
     n_answers = {p["n"] for p in prefs}
     assert len(n_answers) == 1, n_answers
@@ -84,7 +85,7 @@ def figures(rows=None) -> dict[str, go.Figure]:
 
     n_models = len({r["model"] for r in rows})
     layout(fig, H, W, "AestheticBench: which item do models prefer?",
-           f"Each row is one question, pooled over {n_models} models in both question orders "
+           f"Each row is one question, pooled over {n_models} models (each company's top model) in both question orders "
            f"({n_answers.pop()} answers) · the more often preferred item is on the left · "
            "sorted by its share", top=120, bottom=60, right=MR)
     fig.update_layout(barmode="overlay", bargap=0.22,

@@ -48,6 +48,22 @@ def test_every_figure_builds_from_the_real_data():
     names = set()
     for module in (results_breakdown, fully_commits, specific_preferences, cost, scaling_trends):
         names |= set(module.figures(rows))
+    per_company = {f"results_breakdown_{c}" for c in ("anthropic", "openai", "google", "deepseek", "x-ai",
+                                                       "mistralai", "moonshotai", "z-ai", "meta")}
     assert names == {"results_breakdown", "fully_commits", "specific_preferences", "cost_blended_price",
                      "cost_input_price", "cost_output_price", "scaling_trends_release_date",
-                     "scaling_trends_lineages"}
+                     "scaling_trends_lineages", "results_breakdown_all"} | per_company
+
+
+@pytest.mark.skipif(not DB_PATH.exists(), reason="no aestheticbench.db")
+def test_the_headline_figures_show_one_top_model_per_company():
+    import fully_commits
+    import results_breakdown
+    from style import answers, company, top_models
+    rows = answers()
+    top = top_models()
+    assert len(top) == len({company(m) for m in top}) == 12
+    assert len(fully_commits.figures(rows)["fully_commits"].layout.xaxis.ticktext) == 12
+    assert len(results_breakdown.figures(rows)["results_breakdown"].layout.yaxis.ticktext) == 12
+    pref = specific_preferences.figures(rows)["specific_preferences"]
+    assert "pooled over 12 models" in pref.layout.title.text

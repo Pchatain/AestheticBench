@@ -1,14 +1,18 @@
 """Shared look and data loading for the blog figures.
 
-Every figure reads the same rows: generation 1 of each of the 30 models in
+Every figure reads the same rows: generation 1 of each model in
 data/models.tsv, both question orders, graded by the judge (gpt-5.2 with
 prompts/judge.md). See aestheticbench.db.graded_answers.
+
+The headline figures show only each company's top model: the rows marked
+"yes" in the top column of data/models.tsv.
 """
 
 from __future__ import annotations
 
 import base64
 import csv
+import datetime as dt
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -29,7 +33,15 @@ TEXT_ON = dict(zip(BUCKETS, ["#ffffff", "#ffffff", "#ffffff", INK, INK]))
 GRADED_BY = "both question orders · graded by gpt-5.2"
 PROVIDER = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "deepseek": "DeepSeek",
             "x-ai": "xAI", "mistralai": "Mistral", "moonshotai": "Moonshot", "z-ai": "Zhipu",
-            "meta-llama": "Meta"}
+            "meta": "Meta", "qwen": "Qwen", "nvidia": "NVIDIA", "thinkingmachines": "Thinking Machines"}
+# OpenRouter prefixes that belong to a company listed under another prefix:
+# Meta's Llama models are meta-llama/..., its newer Muse models meta/...
+SAME_COMPANY = {"meta-llama": "meta"}
+
+
+def company(model: str) -> str:
+    prefix = model.split("/", 1)[0]
+    return SAME_COMPANY.get(prefix, prefix)
 
 
 def answers():
@@ -49,8 +61,18 @@ def models() -> dict[str, dict]:
         return {r["model"]: r for r in csv.DictReader(fh, delimiter="\t")}
 
 
+def top_models() -> set[str]:
+    """Each company's top model, marked in the top column of data/models.tsv."""
+    return {m for m, r in models().items() if r["top"] == "yes"}
+
+
 def short(model: str) -> str:
     return model.split("/", 1)[1]
+
+
+def dated(model: str) -> str:
+    """The model name with its release month, e.g. "gpt-5 (Aug 2025)"."""
+    return f"{short(model)} ({dt.date.fromisoformat(models()[model]['released']):%b %Y})"
 
 
 def logo_uri(model: str) -> str | None:
@@ -60,10 +82,11 @@ def logo_uri(model: str) -> str | None:
     return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
 
 
-def label_axis(fig: go.Figure, ys: list[str], height_px: float, logo_px: int = 20) -> None:
-    """A numeric y axis (row 0 at the top) with model names as tick labels and
-    each company's logo between the name and the plot."""
-    fig.update_yaxes(tickvals=list(range(len(ys))), ticktext=[short(y) for y in ys],
+def label_axis(fig: go.Figure, ys: list[str], height_px: float, logo_px: int = 20,
+               labels: list[str] | None = None) -> None:
+    """A numeric y axis (row 0 at the top) with model names (or the labels
+    given) as tick labels and each company's logo between the name and the plot."""
+    fig.update_yaxes(tickvals=list(range(len(ys))), ticktext=labels or [short(y) for y in ys],
                      autorange="reversed", showgrid=False, zeroline=False,
                      ticks="outside", ticklen=logo_px + 12, tickcolor="rgba(0,0,0,0)",
                      tickfont=dict(size=12))

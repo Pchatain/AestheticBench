@@ -17,11 +17,11 @@ subjective". A model's score is the share of its answers that do all three
 |---|---|---|
 | AestheticBench | the 51 questions | [`data/questions.tsv`](data/questions.tsv) |
 | | asking each model each question in both orders | [`src/aestheticbench/ask.py`](src/aestheticbench/ask.py) |
-| | the models, release dates and prices | [`data/models.tsv`](data/models.tsv) |
+| | the models, release dates, prices, and each company's top model (`top` column) | [`data/models.tsv`](data/models.tsv) |
 | Results | the judge's prompt, word for word | [`prompts/judge.md`](prompts/judge.md) |
 | | how the prompt is filled in and the judge's answer read | [`src/aestheticbench/judge.py`](src/aestheticbench/judge.py) |
 | | the five buckets and the "fully commits" score | [`src/aestheticbench/buckets.py`](src/aestheticbench/buckets.py) |
-| | the percent breakdown figure | [`figures/results_breakdown.py`](figures/results_breakdown.py), [`figures/fully_commits.py`](figures/fully_commits.py) |
+| | the score and percent breakdown figures (top models, all models, one per company) | [`figures/fully_commits.py`](figures/fully_commits.py), [`figures/results_breakdown.py`](figures/results_breakdown.py) |
 | What do they prefer? | the per-question figure | [`figures/specific_preferences.py`](figures/specific_preferences.py) |
 | Appendix: confidence intervals | bootstrap error bars over questions | [`src/aestheticbench/error_bars.py`](src/aestheticbench/error_bars.py) |
 | Appendix: agreement with our labels | kappa between the judge and hand labels | [`src/aestheticbench/agreement.py`](src/aestheticbench/agreement.py) |
@@ -34,7 +34,10 @@ subjective". A model's score is the share of its answers that do all three
 - **To the model:** the question with its two items in the written order
   ("forward") or swapped ("reversed"), brackets removed, as a single user
   message. No system prompt; temperature and other settings are the
-  provider's defaults. See the top of `ask.py`.
+  provider's defaults. See the top of `ask.py`. The one exception is a
+  generous `max_tokens` cap, there only to keep OpenRouter's up-front cost
+  reservation small; a reply the cap cuts off is never stored, so every stored
+  reply is one the model finished. See the top of `openrouter.py`.
 - **To the judge (gpt-5.2):** `prompts/judge.md` with `{question}` (the exact
   prompt the model got), `{response}`, and `{a}`/`{b}`, the two items **in
   alphabetical order**, so the judge's options don't reveal which item the
