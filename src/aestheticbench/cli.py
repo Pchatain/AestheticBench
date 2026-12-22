@@ -50,7 +50,7 @@ def cmd_ask(args) -> None:
         model, q, orientation, _ = todo[0]
         print(f"\nfirst prompt, exactly as sent to {model} ({orientation}):\n{q.prompt(orientation)}\n")
     if _confirm(args, len(todo)):
-        ask.ask(con, todo, workers=args.workers)
+        ask.ask(con, todo, workers=args.workers, max_tokens=args.max_tokens)
 
 
 def cmd_judge(args) -> None:
@@ -69,7 +69,7 @@ def cmd_judge(args) -> None:
                                 r["entity_a"], r["entity_b"]))
     if _confirm(args, len(todo)):
         judge.judge(con, rows, judge_model=args.judge_model, prompt_file=prompt_file,
-                    workers=args.workers)
+                    workers=args.workers, max_tokens=args.max_tokens)
 
 
 def cmd_scores(args) -> None:
@@ -115,6 +115,9 @@ def main() -> None:
 
     for p in (sub.choices["ask"], sub.choices["judge"]):
         p.add_argument("--workers", type=int, default=None, help="requests in flight (default 64)")
+        p.add_argument("--max-tokens", type=int, default=None,
+                       help="output cap per reply, reasoning included (default 32000); replies cut off "
+                            "by it are not stored")
         p.add_argument("--dry-run", action="store_true", help="print what would be sent, send nothing")
         p.add_argument("--yes", action="store_true", help="send without asking")
 

@@ -119,7 +119,7 @@ def ungraded(con: sqlite3.Connection, rows, judge_model: str, judge_prompt: str)
 
 def judge(con: sqlite3.Connection, rows, judge_model: str = JUDGE_MODEL,
           prompt_file: Path = JUDGE_PROMPT_FILE, workers: int | None = None,
-          max_passes: int = 4, retry_wait: float = 30.0) -> None:
+          max_passes: int = 4, retry_wait: float = 30.0, max_tokens: int | None = None) -> None:
     """Grade every response in `rows` (rows of the responses table) that has
     no grade yet from this judge and prompt. Grades are stored under the
     prompt file's name, so an edited prompt can be saved under a new name and
@@ -127,6 +127,8 @@ def judge(con: sqlite3.Connection, rows, judge_model: str = JUDGE_MODEL,
     judge_prompt = prompt_file.stem
     template = prompt_file.read_text()
     config = Config.from_env()
+    if max_tokens is not None:
+        config = config.with_max_tokens(max_tokens)
     n_workers = workers if workers is not None else config.max_workers
     for attempt in range(1, max_passes + 1):
         todo = ungraded(con, rows, judge_model, judge_prompt)

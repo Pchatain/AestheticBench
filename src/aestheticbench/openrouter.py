@@ -1,9 +1,17 @@
 """Sending prompts to models through OpenRouter.
 
 Every request is one user message holding the prompt text, with nothing else:
-no system prompt, and no temperature or max-token settings, so each provider's
-defaults apply. That is true both for the models being benchmarked and for the
-judge.
+no system prompt and no temperature setting, so each provider's defaults apply.
+That is true both for the models being benchmarked and for the judge.
+
+The one setting sent is a generous max_tokens cap (Config.max_tokens). It is
+there for billing, not to shape answers: OpenRouter reserves each request's
+worst-case cost up front, and without a cap that worst case is the model's
+whole output limit, so many requests in flight fail with 402 even when the
+balance covers the real cost. A reply the cap cut off is treated as a failed
+request and never stored, so every stored reply is one the model finished on
+its own, the same as with no cap. After each batch the most output and
+reasoning tokens any reply used are printed, to check the cap stays generous.
 
 The key is read from OPENROUTER_API_KEY. Nothing loads .env.local for you, so
 commands that send requests are run as `uv run --env-file .env.local ...`.
@@ -35,6 +43,7 @@ def say(line: str) -> None:
 class Config:
     api_key: str
     max_workers: int = 64  # requests in flight at once
+    max_tokens: int = 32_000  # output cap, reasoning included; see the module docstring
     request_timeout: int = 120
     max_retries: int = 5
     initial_backoff: float = 1.0
@@ -49,6 +58,13 @@ class Config:
 
     def with_workers(self, max_workers: int) -> Config:
         return replace(self, max_workers=max_workers)
+
+    def with_max_tokens(self, max_tokens: int) -> Config:
+        return replace(self, max_tokens=max_tokens)
+
+
+class CutOff(Exception):
+    """The reply stopped because it reached max_tokens, so it is incomplete."""
 
 
 @dataclass
@@ -105,10 +121,19 @@ class OpenRouterClient:
         return {m["id"] for m in response.json()["data"]}
 
     def chat_completion(self, message: str, model: str) -> str:
+        return self._complete(message, model)[0]
+
+    def _complete(self, message: str, model: str) -> tuple[str, dict]:
+        """(reply, usage). Raises CutOff if max_tokens stopped the reply."""
         response = self._client.post(
-            CHAT_URL, json={"model": model, "messages": [{"role": "user", "content": message}]})
+            CHAT_URL, json={"model": model, "messages": [{"role": "user", "content": message}],
+                            "max_tokens": self.config.max_tokens})
         response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        data = response.json()
+        choice = data["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise CutOff
+        return choice["message"]["content"], data.get("usage") or {}
 
     def batch_chat_completions(self, messages: list[str], model: str,
                                max_workers: int | None = None) -> list[tuple[int, str, str | None]]:
@@ -124,6 +149,7 @@ class OpenRouterClient:
         stats = BatchStats(total=len(messages))
         lock = threading.Lock()
         backoff_until = 0.0
+        tokens: list[tuple[int, int]] = []  # (output, reasoning) per reply
 
         def send(index: int, message: str) -> tuple[int, str, str | None]:
             nonlocal backoff_until
@@ -136,7 +162,14 @@ class OpenRouterClient:
                             self.config.max_backoff)
                 last = attempt == self.config.max_retries
                 try:
-                    return index, message, self.chat_completion(message, model)
+                    reply, usage = self._complete(message, model)
+                    with lock:
+                        tokens.append((usage.get("completion_tokens") or 0,
+                                       (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0))
+                    return index, message, reply
+                except CutOff:
+                    say(f"  x message {index} was cut off at max_tokens={self.config.max_tokens}; not stored")
+                    return index, message, None
                 except httpx.HTTPStatusError as e:
                     code = e.response.status_code
                     if code not in (429, 529) or last:
@@ -177,4 +210,8 @@ class OpenRouterClient:
                     record(future.result())
         if stats.rate_limited:
             say(f"  rate limited {stats.rate_limited} times, {stats.retries} retries")
+        if tokens:
+            out = sorted(t[0] for t in tokens)
+            say(f"  tokens per reply ({model}): output median {out[len(out) // 2]}, most {out[-1]}; "
+                f"reasoning most {max(t[1] for t in tokens)}; cap {self.config.max_tokens}")
         return sorted(results, key=lambda r: r[0])

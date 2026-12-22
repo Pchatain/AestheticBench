@@ -80,12 +80,14 @@ def missing(con: sqlite3.Connection, questions: list[Question], models: list[str
 
 
 def ask(con: sqlite3.Connection, todo: list[tuple[str, Question, str, int]],
-        workers: int | None = None) -> None:
+        workers: int | None = None, max_tokens: int | None = None) -> None:
     """Send each missing prompt and store the replies. Failed requests store
     nothing, so rerunning the same command retries them."""
     config = Config.from_env()
     if workers is not None:
         config = config.with_workers(workers)
+    if max_tokens is not None:
+        config = config.with_max_tokens(max_tokens)
     by_model = defaultdict(list)
     for entry in todo:
         by_model[entry[0]].append(entry)

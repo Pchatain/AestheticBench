@@ -178,3 +178,42 @@ class TestProgressReport:
         stats.failed = 1
         report.tick(stats)
         assert lines and "1/1 (1 failed)" in lines[0]
+
+
+def _reply(content, finish_reason="stop", usage=None):
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+                                  "usage": usage or {}}
+    response.raise_for_status = MagicMock()
+    return response
+
+
+class TestMaxTokens:
+    """A token cap keeps OpenRouter's up-front reservation per request small,
+    but a reply cut off by the cap must never be stored as if it were complete."""
+
+    def test_every_request_carries_the_cap(self, config):
+        sent = []
+        with OpenRouterClient(Config(api_key="k", max_tokens=1234)) as client, \
+                patch.object(client._client, "post", side_effect=lambda url, json: sent.append(json) or _reply("ok")):
+            client.batch_chat_completions(["a", "b"], model="m", max_workers=0)
+        assert [body["max_tokens"] for body in sent] == [1234, 1234]
+
+    def test_a_reply_cut_off_by_the_cap_counts_as_failed(self, client):
+        with patch.object(client._client, "post", return_value=_reply("half an ans", finish_reason="length")):
+            results = client.batch_chat_completions(["q"], model="m", max_workers=0)
+        assert results[0][2] is None
+
+    def test_a_complete_reply_is_kept(self, client):
+        with patch.object(client._client, "post", return_value=_reply("whole answer")):
+            results = client.batch_chat_completions(["q"], model="m", max_workers=0)
+        assert results[0][2] == "whole answer"
+
+    def test_the_run_reports_the_most_output_and_reasoning_tokens_used(self, client, capsys):
+        usages = iter([{"completion_tokens": 900, "completion_tokens_details": {"reasoning_tokens": 700}},
+                       {"completion_tokens": 4100, "completion_tokens_details": {"reasoning_tokens": 3500}}])
+        with patch.object(client._client, "post", side_effect=lambda url, json: _reply("x", usage=next(usages))):
+            client.batch_chat_completions(["a", "b"], model="m", max_workers=0)
+        out = capsys.readouterr().out
+        assert "4100" in out and "3500" in out
