@@ -55,5 +55,6 @@ results/
 # local database backups and baselines
 backups/
 
-# rendered figures (rebuild with: uv run python figures/make_all.py)
-figures/out/
+# rendered figures are committed (rebuild with: uv run python figures/make_all.py);
+# dated snapshot folders inside figures/out/ stay local
+figures/out/*/
