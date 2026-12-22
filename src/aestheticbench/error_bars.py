@@ -28,12 +28,12 @@ def bootstrap_ci(values: list[float], rng: random.Random, n_boot: int = N_BOOT) 
 
 def scores_with_ci(question_scores: dict[str, dict[str, float]],
                    seed: int = SEED) -> dict[str, tuple[float, float, float]]:
-    """model -> (score, lower, upper). One random stream, drawn in sorted model
-    order, so the intervals are reproducible."""
-    rng = random.Random(seed)
+    """model -> (score, lower, upper). Each model draws from its own random
+    stream, seeded by the seed and its name, so its interval is reproducible
+    and doesn't move when other models are added or left out."""
     out = {}
     for model in sorted(question_scores):
         vals = list(question_scores[model].values())
-        lo, hi = bootstrap_ci(vals, rng)
+        lo, hi = bootstrap_ci(vals, random.Random(f"{seed}:{model}"))
         out[model] = (statistics.mean(vals), lo, hi)
     return out
