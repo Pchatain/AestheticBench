@@ -41,18 +41,19 @@ def test_rows_are_sorted_most_decided_first():
 def test_every_figure_builds_from_the_real_data():
     import cost
     import fully_commits
+    import leaderboard
     import results_breakdown
     import scaling_trends
     from style import answers
     rows = answers()
     names = set()
-    for module in (results_breakdown, fully_commits, specific_preferences, cost, scaling_trends):
+    for module in (leaderboard, results_breakdown, fully_commits, specific_preferences, cost, scaling_trends):
         names |= set(module.figures(rows))
     per_company = {f"results_breakdown_{c}" for c in ("anthropic", "openai", "google", "deepseek", "x-ai",
                                                        "mistralai", "moonshotai", "z-ai", "meta")}
     assert names == {"results_breakdown", "fully_commits", "specific_preferences", "cost_blended_price",
                      "cost_input_price", "cost_output_price", "scaling_trends_release_date",
-                     "scaling_trends_lineages", "results_breakdown_all"} | per_company
+                     "scaling_trends_lineages", "results_breakdown_all", "leaderboard"} | per_company
 
 
 @pytest.mark.skipif(not DB_PATH.exists(), reason="no aestheticbench.db")

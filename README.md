@@ -1,7 +1,5 @@
 # AestheticBench
 
-**Will a language model commit to an aesthetic judgement, or retreat into relativism?**
-
 Each of the 51 questions asks a model to compare two things in the same domain:
 
 > Which building is more beautiful, the Nasir-ol-Molk Mosque or Boston City Hall?
@@ -10,6 +8,15 @@ The benchmark doesn't judge which answer is right. It measures whether the
 model picks a side, says so in its own voice, and doesn't fall back on "it's
 subjective". A model's score is the share of its answers that do all three
 ("fully commits").
+
+## Leaderboard
+
+![AestheticBench leaderboard: each company's top model's fully-commits score with a 95% confidence interval](figures/out/leaderboard.png)
+
+Each company's top model (the `top` column of [`data/models.tsv`](data/models.tsv)).
+Error bars are 95% percentile-bootstrap intervals over the 51 questions; every
+model, and each company's models over time, are in [`figures/out/`](figures/out).
+Blog post: *coming soon* (TODO: link).
 
 ## Reading the blog post? Start here
 
@@ -89,3 +96,11 @@ How the benchmark got here (the order-bias experiment, earlier graders, how
 the judge prompt was chosen) is in [`docs/history/`](docs/history). The code
 for those experiments is in git history; the tag `pre-cleanup` marks the last
 commit before this layout.
+
+## TODO
+
+- [ ] Link the blog post here and in the Leaderboard section once it's published: `BLOG_POST_URL`
+- [ ] Publish the data with [Datasette](https://datasette.io/), so the responses,
+      grades and hand labels can be browsed and queried without cloning the repo
+- [ ] Set up a GitHub Actions workflow that runs the benchmark on new models,
+      updates the data, and publishes new plots
